@@ -1,0 +1,350 @@
+import { Ocean } from './hydro.js'
+import { nature,fish } from './nature.js'
+import { model,wall,bridge } from './models.js'
+const {sin,cos,hypot,abs,min,max,PI,sqrt,floor}=Math
+export const N=193, DX=.25, EXT=24
+export const clamp=(v,a,b)=>min(b,max(a,v))
+const mix=(a,b,f)=>a+(b-a)*f
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)}
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+const unit=(yaw,pitch)=>[[cos(yaw),0,-sin(yaw)],[-sin(yaw)*sin(pitch),cos(pitch),-cos(yaw)*sin(pitch)],[sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch)]]
+export const idAt=(x,z)=>Math.round(clamp(4*x+96,0,N-1))+N*Math.round(clamp(4*z+96,0,N-1))
+export function sample(h,x,z){
+  const i=clamp(4*x+96,0,N-1.001),j=clamp(4*z+96,0,N-1.001),ix=i|0,iz=j|0,k=ix+N*iz
+  return mix(mix(h[k],h[k+1],i-ix),mix(h[k+N],h[k+N+1],i-ix),j-iz)
+}
+const cache=new Map()
+function color(c){
+  if(typeof c!=='string')return c
+  if(!cache.has(c)){const n=parseInt(c.slice(1),16);cache.set(c,[n>>>16,(n>>8)&255,n&255])}
+  return cache.get(c)
+}
+export class Mesh {
+  constructor(vertices=1536){
+    this.data=new Float32Array(vertices*10);this.indices=null;this.rev=0;this.count=0
+  }
+  clear(){this.count=0;this.rev++}
+  tri(a,b,c,clr,mat=0){
+    let data=this.data
+    if((this.count+3)*10>data.length){
+      this.data=new Float32Array(data.length*2);this.data.set(data); data=this.data
+    }
+    const x=b[0]-a[0],y=b[1]-a[1],z=b[2]-a[2],i=c[0]-a[0],j=c[1]-a[1],k=c[2]-a[2]
+    let nx=y*k-z*j,ny=z*i-x*k,nz=x*j-y*i
+    const l=1/(sqrt(nx*nx+ny*ny+nz*nz)||1)
+    nx*=l;ny*=l;nz*=l
+    const col=color(clr)
+    let o=this.count*10
+    for(let n=0;n<3;n++){
+      const p=n===0?a:n===1?b:c
+      data[o++]=p[0];data[o++]=p[1];data[o++]=p[2]
+      data[o++]=nx;data[o++]=ny;data[o++]=nz
+      data[o++]=col[0]/255;data[o++]=col[1]/255;data[o++]=col[2]/255;data[o++]=p[3]??mat
+    }
+    this.count+=3
+  }
+  quad(a,b,c,d,col,mat){this.tri(a,b,c,col,mat);this.tri(a,c,d,col,mat)}
+}
+function grid(mat){
+  const m=new Mesh(N*N),idx=new Uint32Array((N-1)*(N-1)*6)
+  m.indices=idx;m.count=N*N
+  for(let z=0,k=0,j=0;z<N;z++)for(let x=0;x<N;x++,k++){
+    m.data[k*10]=x*.25-24;m.data[k*10+2]=z*.25-24;m.data[k*10+4]=1;m.data[k*10+9]=mat
+    if(x&&z){idx[j++]=k-N-1;idx[j++]=k-1;idx[j++]=k;idx[j++]=k;idx[j++]=k-N;idx[j++]=k-N-1}
+  }
+  return m
+}
+export class Camera{
+  constructor(){this.params=new Float32Array(64);this.reset();this.resize(1280,800)}
+  reset(){this.x=0;this.z=0;this.yaw=.407;this.pitch=.723;this.zoom=1}
+  resize(w,h){
+    this.w=w;this.h=h
+    const tall=clamp((h/w-1.14)*1.25,0,1)
+    this.scale=min(w/(23.7-7.6*tall),h/(17.8+(h<535?1.22:0)))*this.zoom
+    this.viewPitch=clamp(this.pitch+tall*.249,.31,1.51)
+    this.axes=unit(this.yaw,this.viewPitch)
+    this.target=[this.x,.64,this.z]
+    this.offset=h*.468
+  }
+  update(){this.resize(this.w,this.h)}
+  project(x,y,z){
+    const p=[x-this.x,y-.64,z-this.z]
+    return [this.w*.5+dot(p,this.axes[0])*this.scale,this.offset-dot(p,this.axes[1])*this.scale]
+  }
+  plane(px,py,y=.64){
+    const a=(px-this.w*.5)/this.scale,b=((this.offset-py)/this.scale-(y-.64)*cos(this.viewPitch))/sin(this.viewPitch)
+    return [this.x+cos(this.yaw)*a-sin(this.yaw)*b,this.z-sin(this.yaw)*a-cos(this.yaw)*b]
+  }
+  pick(px,py,w){
+    const [bx,bz]=this.plane(px,py,0),v=this.axes[2],dx=v[0]/v[1],dz=v[2]/v[1]
+    let a=-4,b=4.6
+    for(let y=4.6;y>=-4;y-=.15){
+      if(y<=w.surface(bx+y*dx,bz+y*dz)){a=y;b=y+.15;break}
+    }
+    for(let k=0;k<6;k++){
+      const t=(a+b)/2
+      if(t>w.surface(bx+t*dx,bz+t*dz))b=t;else a=t
+    }
+    return {x:bx+a*dx,z:bz+a*dz,y:a}
+  }
+  uniforms(world,night=0){
+    this.update()
+    const p=this.params
+    function row(i,v,k,shift,center=[0,0,0]){
+      p[i]=v[0]*k;p[i+1]=v[1]*k;p[i+2]=v[2]*k;p[i+3]=shift-dot(v,center)*k
+    }
+    const [r,u,v]=this.axes
+    row(0,r,2*this.scale/this.w,0,this.target);row(4,u,2*this.scale/this.h,1-2*this.offset/this.h,this.target);row(8,v,-1/100,.5)
+    const [lx,ly,lz]=unit(-1.905,.90)
+    row(12,lx,1/31,0);row(16,ly,1/31,0);row(20,lz,-1/90,.5)
+    row(24,lz,1,world.time);row(28,v,1,night)
+    p.fill(0,32)
+    let n=32
+    for(const obj of world.objects)if(obj.kind==='torch'&&n<64){
+      p.set([obj.x,world.height(obj.x,obj.z)+1.66,obj.z,1],n);n+=4
+    }
+    return p
+  }
+}
+export const layouts=['Island','Beach','Lagoon','Atoll','Creek','Barrier','Delta','Spit','Tombolo','Cove']
+export function elevation(layout,x,z,seed){
+  const phase=seed*.03218
+  const f=sin(x*.87+z*.54+phase)*.29+cos(x*1.28-z*.37+phase*1.6)*.18+.43*sin(.27*x+.51*z+phase*.61)+.105*sin(2.5*x+1.1*z+phase)
+  const r=hypot(x,z*1.17)
+  let d=10-r
+  switch(layout){
+    case 'Beach':d=5.4-x+1.1*sin(z*.41);break
+    case 'Lagoon': d=min(9-x+cos(.38*z),max(hypot(x-2,z*1.23)-4.9,2-x),max(abs(z)-1.7,4-x));break
+    case 'Atoll': d=min(12-r,r-4.8,max(abs(x+2)-1.8,1-z));break
+    case 'Creek':d=min(12-x,abs(z-2.9*sin(x*.39))-2.38);break
+    case 'Barrier':d=max(1-x+sin(z*.51),2.6-abs(x-8+.98*sin(z*.34))-max(0,abs(z)-9));break
+    case 'Delta':d=min(7-x,max(-x-4,abs(abs(z+1.9*sin(.3*x))-.31*(x+4))-1.34));break
+    case 'Spit': d=max(-5-x,3.1-abs(z-3*sin(x*.29))-max(0,x-10));break
+    case 'Tombolo': d=max(6.1-hypot(x+8,z),5.8-hypot(x-8,z),1.5-abs(z-.7*sin(x*.6))-max(0,abs(x)-8));break
+    case 'Cove':d=max(1.6-x+cos(z*.61),abs(z)-8.5-max(0,x-5));break
+  }
+  d+=f
+  const bump=.6*sin(x*.56+phase)*cos(z*.61+phase)+.4*sin(x*1.43-z*.72)
+  return d>=0 ? .955*(1-Math.exp(-d*.92))+.055*bump+.10*smooth(3,6,d)*cos(.53*z)*sin(.35*x) :
+    max(-3.3,d*(.28+.116*smooth(0,4,-d))+.115*bump*smooth(0,2,-d))
+}
+export function dist(obj,x,z){
+  if(obj.x2==null)return hypot(obj.x-x,obj.z-z)
+  const dx=obj.x2-obj.x,dz=obj.z2-obj.z
+  const t=clamp(((x-obj.x)*dx+(z-obj.z)*dz)/(dx*dx+dz*dz||1),0,1)
+  return hypot(x-obj.x-dx*t,z-obj.z-dz*t)
+}
+export const radius={tower:1.05,wall:.38,arch:1.25,decor:1.09,bridge:.66,boat:.68,torch:.23,chest:.54,star:.33,shell:.29,crab:.39}
+function cells(x,z,x2,z2,r,cb){
+  const a=max(0,floor((min(x,x2)-r)*4+96)),b=min(192,Math.ceil((max(x,x2)+r)*4+96))
+  const c=max(0,floor((min(z,z2)-r)*4+96)),d=min(192,Math.ceil((max(z,z2)+r)*4+96))
+  for(let j=c;j<=d;j++)for(let i=a;i<=b;i++)cb(i+N*j,i*.25-24,j*.25-24)
+}
+export class World{
+  constructor(config={layout:'Island',seed:7241,starter:true,sand:0}){
+    this.scene=[grid(3),new Mesh(210000),new Mesh(24000),new Mesh(7500),grid(4),new Mesh()]
+    this.h=new Float32Array(N*N)
+    this.ocean=new Ocean(this.h,N,DX)
+    this.shade=new Float32Array(N*N)
+    this.height=(x,z)=>sample(this.h,x,z)
+    this.surface=(x,z)=>sample(this.h,x,z)+sample(this.ocean.depth,x,z)
+    this.generate(config)
+  }
+  generate(config){
+    this.config={...config}
+    const {layout,seed,starter}=config
+    this.objects=[];this.time=0;this.particles=[]
+    for(let n=0;n<N*N;n++)this.h[n]=elevation(layout,n%N/4-24,(n/N|0)/4-24,seed)
+    this.base=this.h.slice()
+    const add=(kind,x,z,yaw=0,scale=1)=>this.objects.push({kind,x,z,yaw,scale})
+    if(starter){
+      let X=0,Z=0,best=-Infinity
+      if(layout!=='Island'){
+        for(let z=-9;z<=8;z++)for(let x=-10;x<=5;x++){
+          let lowest=2
+          for(let i=-4;i<=4;i++)for(let j=-3;j<=3;j++)lowest=min(lowest,this.height(x+i,z+j))
+          let score=lowest-hypot(x,z)*.053
+          if(score>best){best=score;X=x;Z=z}
+        }
+      }
+      const a=3.15,b=2.45
+      cells(X,Z,X,Z,6.4,(i,x,z)=>{
+        const d=max(abs(x-X)-4.2,abs(z-Z)-3.48)
+        this.h[i]=mix(this.h[i],.953+.017*cos(x)*sin(z),1-smooth(0,1.65,d))
+      })
+      const line=(x,z,x2,z2)=>this.objects.push({kind:'wall',x:X+x,z:Z+z,x2:X+x2,z2:Z+z2})
+      line(-a,-b,a,-b);line(-a,-b,-a,b);line(a,-b,a,b);line(-a,b,-1.16,b);line(1.16,b,a,b)
+      for(const x of [-a,a])for(const z of [-b,b])add('tower',X+x,Z+z,0,z<0?1.085:1)
+      add('arch',X,Z+b)
+      add('torch',X-1.28,Z+b+.68);add('torch',X+1.28,Z+b+.68)
+      if(layout==='Island'){
+        add('decor',5.94,-.6,-.33,.94)
+        add('boat',10.75,-3.1,-.72,1.16)
+        add('crab',-2.18,4.47,.36,.91)
+        add('chest',-1.52,-.92,.88,.74)
+      }
+    }
+    const spots=[[-4.8,3.05],[2.22,5.4],[6.1,3.2],[-5.1,-2.9],[-.75,6.26],[4.92,-3.2]]
+    for(let j=0;j<6;j++){
+      for(let k=0;k<66;k++){
+        const t=j*1.13+k*2.64+seed,a=4.8+k*.14
+        const [x,z]=layout==='Island'&&!k?spots[j]:[a*cos(t),a*sin(t)]
+        if(this.height(x,z)>.09&&!this.objects.some(o=>dist(o,x,z)<radius[o.kind]+.5)){
+          add(j%2?'star':'shell',x,z,j*2.4,1.1);this.objects.at(-1).prize=true;break
+        }
+      }
+    }
+    const stars=layout==='Island'?[[-3.12,6.73],[6.74,4.43],[8.84,-1.61],[-8.88,2.86],[1.2,-7.07]]:[[-6,4],[2,-3],[4,6],[-2,9],[7,-8],[-3,0],[6,-4],[9,1]]
+    for(const [x,z] of stars){
+      if(this.height(x,z)>-.25&&!this.objects.some(o=>dist(o,x,z)<radius[o.kind]+.5)){
+        add('star',x,z,x*.56,.75);this.objects.at(-1).prize=true
+      }
+    }
+    this.rebuild(true);this.ocean.reset();this.dynamic()
+  }
+  snapshot(){return {config:{...this.config},h:this.h.slice(),objects:this.objects.map(o=>({...o}))}}
+  restore(s){
+    if(s.config.seed!==this.config.seed||s.config.layout!==this.config.layout)this.generate(s.config)
+    this.config={...s.config};this.objects=s.objects.map(o=>({...o}));this.h.set(s.h)
+    this.particles=[];this.rebuild(true);this.ocean.reset();this.dynamic()
+  }
+  rebuild(full=false){
+    const {h,shade,ocean,scene,objects}=this
+    const m=scene[2];m.clear()
+    ocean.barrier.fill(-10);shade.fill(0)
+    for(const o of objects){
+      const {kind,x,z,x2,z2,yaw=0,scale=1}=o,y=this.height(x,z)
+      if(kind==='boat'||kind==='crab')continue
+      if(kind==='wall'||kind==='bridge'){
+        const f=kind==='wall'?wall:bridge
+        f(m,x,y,z,x2,this.height(x2,z2),z2)
+      }else model(m,kind,x,y,z,yaw,scale)
+      const r=radius[kind]*scale
+      cells(x,z,x2??x,z2??z,r+1,(i,a,b)=>{
+        const d=dist(o,a,b)
+        const delta=abs((a-x)*cos(yaw)-(b-z)*sin(yaw))
+        const edge=kind==='arch'?abs((a-x)*sin(yaw)+(b-z)*cos(yaw)):0
+        if(kind==='wall'&&d<.36||kind==='tower'&&d<r*.92||kind==='arch'&&delta>.65&&delta<1.26&&edge<.44){
+          ocean.barrier[i]=max(ocean.barrier[i],h[i]+(kind==='tower'?2.48:1.21))
+        }
+        const ao=kind==='arch'&&delta<.65?.12:kind==='decor'?.094:.21
+        shade[i]=max(shade[i],ao*(1-smooth(r*.55,r+.61,d)))
+      })
+    }
+    this.ground()
+    if(full){
+      const m=scene[1];m.clear()
+      nature(m,{...this.config,heightAt:this.height,blocked:(x,z)=>{
+        const k=idAt(x,z)
+        return shade[k]>.019||abs(this.base[k]-h[k])>.16
+      }})
+      // Layered edges of the sand table are visible at wide zoom.
+      for(let j=0;j<4;j++){
+        const edge=t=>j===0?[t,-24]:j===1?[24,t]:j===2?[-t,24]:[-24,-t]
+        for(let t=-24;t<24;t+=DX){
+          const [x,z]=edge(t),[x2,z2]=edge(t+DX)
+          const a=this.height(x,z),b=this.height(x2,z2)
+          m.quad([x,a,z],[x2,b,z2],[x2,-3.7,z2],[x,-3.7,z],'#d6a76e')
+          m.quad([x,-3.7,z],[x2,-3.7,z2],[x2,-4,z2],[x,-4,z],'#b48053')
+          if(a<0&&b<0)m.quad([x,0,z],[x2,0,z2],[x2,b,z2],[x,a,z],'#107b8c')
+        }
+      }
+    }
+  }
+  ground(){
+    const {h,scene,shade}=this,m=scene[0],v=m.data
+    const sand=[[1,.846,.597],[1,.918,.751],[.87,.625,.45],[.47,.45,.44]][this.config.sand]||[1,.846,.597]
+    for(let i=0;i<h.length;i++){
+      const q=i*10,j=i%N
+      const a=h[j?i-1:i]-h[j<N-1?i+1:i], b=h[i>=N?i-N:i]-h[i<h.length-N?i+N:i]
+      const l=1/sqrt(a*a+b*b+.25)
+      v[q+1]=h[i];v[q+3]=a*l;v[q+4]=.5*l;v[q+5]=b*l
+      const f=(1-shade[i])*(.91+.09*smooth(.06,.43,h[i]))*(1+.02*sin(i*1234.62))
+      const t=smooth(-.13,-2.85,h[i])
+      v[q+6]=f*mix(sand[0],.27,t);v[q+7]=f*mix(sand[1],.73,t);v[q+8]=f*mix(sand[2],.76,t)
+    }
+    m.rev++
+  }
+  step(dt,waves){
+    this.time+=dt;this.ocean.step(dt,waves)
+    for(const o of this.objects){
+      if(o.kind!=='boat')continue
+      const i=idAt(o.x,o.z),sea=this.ocean
+      if(sea.depth[i]<.095)continue
+      o.yaw+=dt*(.115*sin(this.time*.5+o.z*.29)+.064)
+      let a=o.x+dt*(.145*sin(o.yaw)+.45*sea.vx[i]),b=o.z+dt*(.145*cos(o.yaw)+.45*sea.vz[i])
+      if(abs(a)>23||abs(b)>23||sea.depth[idAt(a+.65*sin(o.yaw),b+.65*cos(o.yaw))]<.16||sea.barrier[idAt(a,b)]>-.25){
+        o.yaw+=dt*2
+      }else{o.x=a;o.z=b}
+    }
+  }
+  spray(x,z,col){
+    const y=this.surface(x,z)+.12
+    for(let k=0;k<13;k++){
+      const a=Math.random()*6.28,r=1+2*Math.random()
+      this.particles.push({x,z,y,dx:cos(a)*r,dz:sin(a)*r,dy:2+Math.random()*2.6,col,t:this.time})
+    }
+    if(this.particles.length>120)this.particles.splice(0,this.particles.length-120)
+  }
+  dynamic(){
+    const {scene,ocean:o,h,time:t}=this,wm=scene[4],v=wm.data
+    for(let i=0;i<h.length;i++){
+      const j=i*10,d=o.depth[i]
+      let y=h[i]+(d>.002?d:-.032)
+      if(d<=.002&&i>N&&i<h.length-N-1&&i%N!==0&&i%N!==N-1){
+        if(o.depth[i-1]>.002)y=min(y,h[i-1]+o.depth[i-1])
+        if(o.depth[i+1]>.002)y=min(y,h[i+1]+o.depth[i+1])
+        if(o.depth[i-N]>.002)y=min(y,h[i-N]+o.depth[i-N])
+        if(o.depth[i+N]>.002)y=min(y,h[i+N]+o.depth[i+N])
+        if(o.depth[i-N-1]>.002)y=min(y,h[i-N-1]+o.depth[i-N-1])
+        if(o.depth[i+N+1]>.002)y=min(y,h[i+N+1]+o.depth[i+N+1])
+      }
+      v[j+1]=y
+      v[j+6]=d;v[j+7]=o.foam[i];v[j+8]=o.wet[i]
+    }
+    wm.rev++
+    const m=scene[3];m.clear()
+    fish(m,t,this.height)
+    for(const o of this.objects){
+      const {x,z,kind,yaw=0,scale=1}=o
+      if(kind==='boat'){
+        model(m,kind,x,this.surface(x,z)+.025*sin(3*t+x),z,yaw,scale,t)
+      }else if(kind==='crab'){
+        const a=x+.58*sin(t*.84+z),b=z+sin(t*.9)*.14
+        model(m,kind,a,this.height(a,b),b,yaw+.18*cos(t*1.3),scale,t)
+      }else if(kind==='torch'){
+        const h=this.height(x,z)+1.68
+        const r=.068+.018*sin(14*t+x)
+        for(let i=0;i<6;i++){
+          const a=i*PI/3,b=a+PI/3
+          m.tri([x+r*cos(a),h,z+r*sin(a)],[x+r*cos(b),h,z+r*sin(b)],[x+.042*cos(t*10),h+r*3,z],'#ffe887')
+        }
+      }
+    }
+    this.particles=this.particles.filter(p=>t-p.t<.49)
+    for(const p of this.particles){
+      const dt=t-p.t,r=.055*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-10*dt)
+      m.tri([x-r,y,z],[x+r,y,z+r],[x,y+r*2,z-r],p.col)
+    }
+  }
+  sculpt(tool,x,z,r,power){
+    const {h,ocean}=this
+    const source=tool==='smooth'?h.slice():h
+    cells(x,z,x,z,r,(i,a,b)=>{
+      if(abs(a)>23.64||abs(b)>23.64)return
+      const d=((x-a)**2+(z-b)**2)/(r*r)
+      if(d>1)return
+      const w=(1-smooth(.12,1,d))*power
+      if(tool==='smooth'){
+        let sum=0
+        for(let c=-1;c<=1;c++)for(let l=-1;l<=1;l++)sum+=source[i+c+l*N]
+        h[i]=mix(h[i],sum/9,clamp(w*1.76,0,1))
+      }else{
+        const prev=h[i]
+        h[i]=clamp(h[i]+(tool==='raise'?1:-1)*w,-3.45,3.72)
+        // Lift submerged sand out of the water without creating a spire of fluid.
+        if(ocean.depth[i]>.001&&h[i]>prev)ocean.depth[i]=max(0,ocean.depth[i]-(h[i]-prev)*.84)
+      }
+    })
+  }
+}

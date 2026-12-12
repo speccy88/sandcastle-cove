@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="theme-color" content="#086e84">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Sandcastle Cove</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main aria-label="Sandcastle Cove">
+  <canvas id="view" aria-label="Beach. Use the tools below to sculpt the sand and build a castle."></canvas>
+  <div id="loading"><span></span>Preparing the beach…</div>
+  <section id="hud" hidden>
+    <div id="implement" hidden aria-hidden="true"></div>
+    <header>
+      <button class="panel" id="score" aria-label="Beach goals"></button>
+      <button class="panel" id="map" aria-label="Choose a beach"></button>
+      <div id="controls" class="panel"></div>
+    </header>
+    <div id="history" class="panel"></div>
+    <div id="camera" class="panel"></div>
+    <nav id="tools" aria-label="Beach tools" class="panel"></nav>
+    <div id="flyout" class="panel" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <div id="tip" hidden></div>
+  </section>
+  <dialog id="modal"><div id="dialogContent"></div></dialog>
+</main>
+<script type="module" src="./main.js"></script>
+</body></html>

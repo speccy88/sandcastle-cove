@@ -1,0 +1,147 @@
+struct Globals {
+  axisX: vec4f, axisY: vec4f, axisZ: vec4f,
+  lightX: vec4f, lightY: vec4f, lightZ: vec4f,
+  sun: vec4f, eye: vec4f,
+  fires: array<vec4f,8>
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var shadowMap: texture_depth_2d;
+@group(1) @binding(1) var cmp: sampler_comparison;
+@group(1) @binding(2) var atlas: texture_2d<f32>;
+@group(1) @binding(3) var samp: sampler;
+struct Vertex {
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) tint: vec3f,
+  @location(3) kind: f32
+};
+struct Surface {
+  @builtin(position) clip: vec4f,
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) c: vec3f,
+  @location(3) mat: f32,
+  @location(4) glow: vec3f
+};
+fn lightSpace(p: vec4f)->vec4f {
+  return vec4f(dot(g.lightX,p),dot(g.lightY,p),dot(g.lightZ,p),1.);
+}
+@vertex fn shadow(v:Vertex)->@builtin(position) vec4f {
+  return lightSpace(vec4f(v.p,1.));
+}
+@vertex fn main(v:Vertex)->Surface {
+  var p = v.p;
+  let t = g.sun.w;
+  if(v.kind>0. && v.kind<=1.) {
+    p.z+=v.kind*.147*sin(p.x*5.+5.5*t);
+    p.y+=v.kind*.048*sin(p.x*6.+6.5*t);
+  }
+  if(v.kind==2.) {
+    p.x+=.039*sin(1.7*t+p.z*1.6);
+    p.y+=.03*cos(2.1*t+p.x*1.4);
+  }
+  let pos=vec4f(p,1.);
+  var o: Surface;
+  o.clip=vec4f(dot(g.axisX,pos),dot(g.axisY,pos),dot(g.axisZ,pos),1.);
+  o.p=p;
+  o.n=v.n;
+  o.c=v.tint;
+  o.mat=v.kind;
+  o.glow=vec3f(0.);
+  if(g.eye.w>.01) {
+    for(var k=0;k<8;k++) {
+      let fire=g.fires[k];
+      if(fire.w==0.) {break;}
+      let dir=fire.xyz-p;
+      let d=dot(dir,dir);
+      let att=max(0.,1.-d*.055);
+      o.glow+=vec3f(1.,.435,.078)*att*att*(.73+.07*sin(10.*t+p.z))/(.72+d*.47);
+    }
+  }
+  return o;
+}
+fn shadows(p:vec3f,n:vec3f)->f32 {
+  let sc=lightSpace(vec4f(p+n*.018,1.));
+  let uv=sc.xy*vec2f(.5,-.5)+.5;
+  let z=sc.z-.00032;
+  let off=.56/2048.;
+  let a=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(off,off),z);
+  let b=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(-off,off),z);
+  let c=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(off,-off),z);
+  let d=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(-off,-off),z);
+  return (a+b+c+d)*.25;
+}
+fn noise(p:vec2f)->vec4f {
+  return textureSampleLevel(atlas,samp,p,0.);
+}
+fn grain(p:vec2f)->f32 {
+  let seed=fract(vec3f(p.xyx)*vec3f(.1031,.1030,.0973));
+  let v=seed+dot(seed,seed.yzx+33.33);
+  return fract((v.x+v.y)*v.z);
+}
+@fragment fn solid(i:Surface)->@location(0) vec4f {
+  var n=normalize(i.n);
+  if(dot(n,g.eye.xyz)<0. && i.mat<2.5){n=-n;}
+  let vis=shadows(i.p,n);
+  let l=max(0.,dot(n,g.sun.xyz));
+  let hemi=clamp(n.y*.5+.5,0.,1.);
+  let bounce=mix(vec3f(.54,.394,.303),vec3f(.72,.708,.682),hemi);
+  let sun=vec3f(.366,.355,.323)*l*vis;
+  var c=i.c*(bounce+sun);
+  if(i.mat>0. && i.mat<=1.){c=i.c*vec3f(1.,.95,.92);}
+  let uv=i.p.xz+i.p.y*vec2f(.43,.71);
+  let grit=grain(floor(uv*89.));
+  let t=g.sun.w;
+  if(i.mat>2.5){
+    let s=noise(uv*.072).y-.5;
+    let specks=smoothstep(.982,1.,grain(floor(uv*21.)));
+    c*=1.+.078*(grit-.5)+s*.078-specks*.19;
+  }else{
+    c*=1.+.038*(grit-.5);
+  }
+  if(i.p.y<.14){
+    let a=noise(i.p.xz*.115+vec2f(.009,-.008)*t);
+    let b=noise(i.p.zx*.137-a.gb*.055-vec2f(.008,.012)*t);
+    let caustic=min(a.r,b.r)*.77+(a.r+b.r)*.24;
+    let depth=clamp(.14-i.p.y,0.,4.);
+    c=mix(c,c*vec3f(.33,.83,.86)+vec3f(.008,.07,.084),smoothstep(0.,1.8,depth));
+    c+=vec3f(.24,.31,.28)*caustic*vis*smoothstep(0.,.22,depth);
+  }
+  let night=g.eye.w;
+  let glow=i.glow;
+  let moon=c*vec3f(.30,.34,.52)+vec3f(.035,.025,.055)+glow*(i.c+.21);
+  c=mix(c,moon,night);
+  return vec4f(c,1.);
+}
+@fragment fn sea(i:Surface)->@location(0) vec4f {
+  let depth=i.c.x;
+  if(depth<.002) {discard;}
+  let t=g.sun.w;
+  let uv=i.p.xz;
+  let tide=noise(uv*.072+vec2f(.011,.008)*t);
+  let u=uv+vec2f(.29,.34)*tide.gb;
+  let a=noise(u*.147+vec2f(.013,.011)*t);
+  let b=noise(u.yx*vec2f(.24,.13)-vec2f(.008,.016)*t+.052*a.gb);
+  let chop=noise(u*vec2f(.59,1.13)+vec2f(.026,.062)*t);
+  let w=(a.gb+b.bg+.41*chop.gb-1.205);
+  let light=shadows(i.p,vec3f(0.,1.,0.));
+  let base=mix(vec3f(.188,.867,.784),vec3f(.012,.635,.708),smoothstep(0.,1.48,depth));
+  var c=mix(base,vec3f(.018,.303,.516),smoothstep(1.08,3.62,depth));
+  let ripples=.060*w.x+.048*w.y+.069*(tide.b-.5);
+  let lattice=min(a.r,b.r)*.136+(a.r+b.r)*.037;
+  c+=vec3f(.80,1.,1.)*(ripples+lattice);
+  let lines=smoothstep(.70,.955,chop.g)*smoothstep(.55,.91,a.b*.45+b.g*.55);
+  let glints=pow(clamp((w.y*.72+w.x*.22+.38),0.,1.),14.);
+  let glitter=(lines*1.55+glints*.70)*light;
+  let edge=1.-smoothstep(.015,.158,depth+.11*(a.g-.5)+.056*(chop.r-.5));
+  let crest=smoothstep(.42,.72,i.c.y*.78+.21*a.b+.18*chop.g);
+  let foam=clamp((edge*.93+crest*.72)*(.50+.47*chop.b+.36*a.r),0.,1.);
+  c=c*(.66+.34*light)+vec3f(glitter);
+  c=mix(c,vec3f(.94,1.,.966)*(.76+.24*light),foam);
+  c=mix(c,c*vec3f(.16,.30,.47)+vec3f(.021,.016,.060)+vec3f(.38,.58,.69)*glitter+i.glow*.59,g.eye.w);
+  let alpha=clamp(.20+.55*smoothstep(.06,2.8,depth)+.15*min(depth,1.)+.59*foam+glitter,.15,.98);
+  return vec4f(c,alpha);
+}
+@fragment fn marker(i:Surface)->@location(0) vec4f {
+  return vec4f(i.c,select(.66,.99,i.mat<5.5));
+}
