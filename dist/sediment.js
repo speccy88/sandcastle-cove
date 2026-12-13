@@ -13,7 +13,7 @@ export class SandBed {
     this.margin=ceil(1.5/dx)
     this.index=(x,z)=>max(0,min(N-1,round(x/dx+(N-1)*.5)))+N*max(0,min(N-1,round(z/dx+(N-1)*.5)))
     const field=()=>new Float32Array(N*N)
-    this.sand=field()
+    this.sand=field();this.layer=field()
     this.grains=new Grains(sea)
     this.loose=new Uint8Array(N*N)
     this.force=field()
@@ -22,7 +22,7 @@ export class SandBed {
   }
   reset(){
     this.grains.reset();this.loose.fill(0);this.disturbed=0
-    this.sand.fill(0);this.turbidity.fill(0);this.force.fill(0)
+    this.layer.fill(0);this.sand.fill(0);this.turbidity.fill(0);this.force.fill(0)
     this.row=0;this.time=0;this.redraw=0;this.moved=0;this.render=false;this.reanchor=false
   }
   settle(){
@@ -59,10 +59,10 @@ export class SandBed {
       if(h[source]<mass-3.45||amount<mass&&g.random()*mass>=amount)break
       const u=(side===3?sx+(x-sx)*.38:side===1?sx:x)+(g.random()-.5)*dx*.67
       const v=(side===3?sz+(z-sz)*.38:side===1?sz:z)+(g.random()-.5)*dx*.67
-      const y=g.level(u,v)+r+min(depth[target],.12)*g.random()
-      const impulse=side===3?3.05:side===1?2.6:side===2?.81:0
-      const removed=g.spawn(u,y,v,.78*vx[target]+impulse*(x-sx)+.48*(g.random()-.5),
-        (side===3?0:.23)+lift*(.6+.91*g.random()),.78*vz[target]+impulse*(z-sz)+.48*(g.random()-.5),r,this.sea.wet[target])
+      const y=g.level(u,v)+r+min(depth[target],.034)*g.random()
+      const impulse=side===3?2.3:side===1?1.65:side===2?.7:0
+      const removed=g.spawn(u,y,v,.78*vx[target]+impulse*(x-sx)+.19*(g.random()-.5),
+        (side===3?0:.04)+lift*(.12+.23*g.random()),.78*vz[target]+impulse*(z-sz)+.19*(g.random()-.5),r,this.sea.wet[target])
       if(!removed)break
       h[source]-=removed
       amount-=removed;this.moved+=removed*dx*dx
@@ -181,10 +181,10 @@ export class SandBed {
     if(world.erosion)this.wash(dt)
     g.step(dt,world.erosion)
     this.moved+=g.volume
-    g.load(S)
+    g.load(S,this.layer)
     for(let i=0;i<S.length;i++){
       if(!S[i]&&!C[i])continue
-      const d=this.sea.depth[i],t=sat(S[i]*9/(d+.24))*sat(d*14)
+      const d=this.sea.depth[i],t=sat(S[i]*6.6/(d+.29))*sat(d*12)
       C[i]+=(t-C[i])*(t>C[i]?.43:.15)
       if(C[i]<.0002)C[i]=0
     }
@@ -204,7 +204,7 @@ export class SandBed {
       }
       this.time=0;this.force.fill(0)
     }
-    if(this.redraw>=world.terrainInterval&&(this.moved>.006||this.reanchor)){
+    if(this.redraw>=world.terrainInterval&&(this.moved>.001||this.reanchor||g.n>90||this.hasLayer)){
       this.render=true;this.redraw=0;this.moved=0
     }
   }

@@ -1,4 +1,4 @@
-import { World, Camera, sample, clamp, dist, radius, idAt } from './world.js'
+import { World, Camera, sample, clamp, dist, radius, idAt, objectHeight, baseAt } from './world.js'
 import { OceanGPU } from './gpu.js'
 import { Sound } from './audio.js'
 import { icon } from './icons.js'
@@ -298,10 +298,12 @@ function near(px,py,prizes=false){
   const p=camera.pick(px,py,world)
   for(const o of world.objects){
     if(prizes&&!o.prize)continue
-    const height=({tower:2.85,arch:1.75,wall:1.4,decor:1.8,boat:1.3,torch:1.9,chest:.68})[o.kind]||.18
+    const height=(objectHeight[o.kind]||1.3)*(o.scale||1)
+    const base=o.anchor==null?world.surface(o.x,o.z):baseAt(o,p.x,p.z)
+    if(o.anchor!=null&&world.height(p.x,p.z)>base+height+.02)continue
     let d=Infinity
     for(let y=0;y<=height+.15;y+=.22){
-      const [x,z]=camera.plane(px,py,world.surface(o.x,o.z)+y)
+      const [x,z]=camera.plane(px,py,base+y)
       d=min(d,dist(o,x,z))
     }
     const s=radius[o.kind]*(o.scale||1)
@@ -332,6 +334,7 @@ function snap(p){
   for(const o of world.objects){
     if(o.kind!=='tower'&&o.kind!=='wall')continue
     for(const [a,b] of [[o.x,o.z],[o.x2,o.z2]]){
+      if(a==null||world.height(a,b)>baseAt(o,a,b)+objectHeight[o.kind]*(o.scale||1))continue
       const s=hypot(a-p.x,b-p.z)
       if(s<d){d=s;x=a;z=b}
     }
@@ -347,7 +350,7 @@ function put(a,p,px,py){
     world.objects.splice(world.objects.indexOf(item),1);world.rebuild(true)
     if(item.kind==='shell')shells++
     award(item.kind);sound.play(item.kind)
-    world.spray(item.x,item.z,'#fff4bf');commit(before);return
+    commit(before);return
   }
   if(isBrush()){
     if(!a.edited)animateBrush(p)
@@ -356,7 +359,7 @@ function put(a,p,px,py){
     const obj=near(px,py)
     if(!obj)return
     world.objects.splice(world.objects.indexOf(obj),1)
-    world.rebuild(true);sound.play('erase');world.spray(x,z,'#f7d28b')
+    world.rebuild(true);sound.play('erase')
   }else{
     if(world.objects.length>=180)return
     if(isSpan()){
@@ -384,12 +387,42 @@ function put(a,p,px,py){
     }
     world.objects.push(created);world.rebuild(true);sound.play(tool)
     if(tool==='boat')world.ocean.splash(x,z,1.2,.85)
-    if(!paused)world.spray(x,z,tool==='boat'?'#dcf9ff':'#f7d28b')
+    if(!paused&&tool==='boat')world.spray(x,z,'#dcf9ff')
     if(['tower','wall','boat'].includes(tool)||night&&tool==='torch')award(tool)
   }
   commit(before)
 }
-function point(e){return camera.pick(e.clientX,e.clientY,active?.ray||world)}
+function point(e){
+  const terrain=active?.ray||world
+  if(tool!=='raise')return camera.pick(e.clientX,e.clientY,terrain)
+  // A tap on a visible roof or wall belongs to that structure. Intersect
+  // the nearer of its outline and the frozen terrain used during the stroke.
+  const p=camera.pick(e.clientX,e.clientY,{
+    surface:(x,z)=>max(terrain.surface(x,z),world.tops[idAt(x,z)])
+  })
+  const k=idAt(p.x,p.z),o=world.fixed[k]
+  if(!o||p.y>world.tops[k]+.02){
+    // The front slope can intercept the ray before the next tap on the same
+    // tower. Keep the bucket aimed at its axis until the pennant is buried.
+    let target=null,best=Infinity
+    for(const tower of world.objects){
+      if(tower.kind!=='tower')continue
+      const {x,z,anchor,scale=1}=tower
+      if(terrain.surface(x,z)>anchor+4.13*scale)continue
+      const [px,base]=camera.project(x,anchor,z)
+      const width=scale*camera.scale,side=abs(e.clientX-px)/width
+      if(side>1)continue
+      const up=(base-e.clientY)/width,c=cos(camera.viewPitch)
+      if(up<0||up>4.15*c+.1||up>2.56*c+.49*sin(camera.viewPitch)&&side>.32)continue
+      const d=hypot(x-p.x,z-p.z)
+      if(d<best&&p.y<anchor+4.2*scale){target={x,z,y:p.y};best=d}
+    }
+    return target||p
+  }
+  const u=(o.x2??o.x)-o.x,v=(o.z2??o.z)-o.z
+  const t=clamp(((p.x-o.x)*u+(p.z-o.z)*v)/(u*u+v*v||1),0,1)
+  return {x:o.x+u*t,z:o.z+v*t,y:p.y}
+}
 function gesture(){
   const [a,b]=fingers.values()
   return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,span:max(1,hypot(b.x-a.x,b.y-a.y)),ang:Math.atan2(b.y-a.y,b.x-a.x)}
@@ -522,7 +555,7 @@ function cursor(){
   const m=world.scene[5]
   m.clear()
   if(!hover||!inside(hover)||tool==='pan'||$('#modal').open)return
-  const p=hover,r=isBrush()?brushSize():radius[tool]||.56
+  const p=hover,r=isBrush()?brushSize()+world.strokeMargin(tool,p.x,p.z):radius[tool]||.56
   const sw=clamp(2/camera.scale,.018,.126)
   function marker(x,z,rad){
     const pos=(a,f)=>{const i=x+cos(a)*f,j=z+sin(a)*f;return [i,world.surface(i,j)+.048,j]}
@@ -570,7 +603,7 @@ function heldBucket(now){
   }
   const {x,z}=a.last
   world.pour(x,z,brushSize(),1/24)
-  const [px,py]=camera.project(x,world.surface(x,z)+1.06,z)
+  const [px,py]=camera.project(x,world.bucketHeight(x,z),z)
   showBrush(px,py)
   if(world.time-a.fx>.32){sound.play('pour');a.fx=world.time}
 }

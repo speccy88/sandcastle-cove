@@ -85,25 +85,21 @@ export class OceanGPU{
       fragment:{module:m,entryPoint:f,targets:[{format,blend:f==='solid'?undefined:blend}]},
       depthStencil:{format:'depth24plus',depthWriteEnabled:f==='solid',depthCompare:f==='marker'?'always':'less-equal'},
       multisample:{count:4}});
-    // A single upload feeds the two instanced draws. Loose grains receive
-    // shadows from the cached scene without making it a dynamic shadow map.
-    const grainPass=(contact)=>d.createRenderPipelineAsync({
-      label:contact?'Grain contacts':'Sand grains',layout,
-      vertex:{module:m,entryPoint:contact?'grainFoot':'grainVertex',buffers:[{
+    const grains=d.createRenderPipelineAsync({
+      label:'Falling sand',layout,
+      vertex:{module:m,entryPoint:'grainVertex',buffers:[{
         arrayStride:32,stepMode:'instance',attributes:[
           {shaderLocation:0,offset:0,format:'float32x4'},
           {shaderLocation:1,offset:16,format:'float32x4'}
         ]
       }]},
-      fragment:{module:m,entryPoint:contact?'grainShade':'grainSurface',targets:[{
-        format,blend:contact?blend:undefined,writeMask:GPUColorWrite.RED|GPUColorWrite.GREEN|GPUColorWrite.BLUE
-      }]},
+      fragment:{module:m,entryPoint:'grainSurface',targets:[{format,blend}]},
       primitive:{topology:'triangle-strip'},
-      depthStencil:{format:'depth24plus',depthWriteEnabled:!contact,depthCompare:'less-equal'},
-      multisample:{count:4,alphaToCoverageEnabled:!contact}
+      depthStencil:{format:'depth24plus',depthWriteEnabled:false,depthCompare:'less-equal'},
+      multisample:{count:4}
     });
-    [this.solid,this.sea,this.marker,this.contacts,this.grains,this.depthPass]=await Promise.all([
-      build('solid'),build('sea'),build('marker'),grainPass(true),grainPass(false),
+    [this.solid,this.sea,this.marker,this.grains,this.depthPass]=await Promise.all([
+      build('solid'),build('sea'),build('marker'),grains,
       d.createRenderPipelineAsync({layout:d.createPipelineLayout({bindGroupLayouts:[uniforms]}),vertex:{module:m,entryPoint:'shadow',buffers},
         depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less',depthBias:1,depthBiasSlopeScale:1.18}})]);
   }
@@ -181,7 +177,6 @@ export class OceanGPU{
     if(extended){render(pass,6);render(pass,8)}
     if(grains){
       pass.setVertexBuffer(0,this.loose);
-      pass.setPipeline(this.contacts);pass.draw(4,grains);
       pass.setPipeline(this.grains);pass.draw(4,grains);
     }
     pass.setPipeline(this.sea);render(pass,4);

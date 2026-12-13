@@ -156,7 +156,9 @@ function transform(renderer,mesh,p,kind) {
     o[i+3]=v[i+6]*255*(r+glow)+glow*95+night*9;
     o[i+4]=v[i+7]*255*(g+.46*glow)+glow*36+night*6;
     o[i+5]=v[i+8]*255*(b+.14*glow)+glow*6+night*14;
-    o[i+6]=gr?1:flag?3:2;
+    // The spare byte on terrain pixels carries incident sunlight to the
+    // shadow pass. At grazing angles a slope already receives little sun.
+    o[i+6]=gr?8+240*direct:flag?3:2;
   }
   return o;
 }
@@ -196,7 +198,7 @@ function solids(renderer,mesh,p,kind){
         depth[j]=d;
         if(smooth){
           const A=1-B-C;
-          color[j]=pack(A*ra+B*o[b+3]+C*o[c+3], A*ga+B*o[b+4]+C*o[c+4], A*ba+B*o[b+5]+C*o[c+5],renderer.quick?255:1);
+          color[j]=pack(A*ra+B*o[b+3]+C*o[c+3], A*ga+B*o[b+4]+C*o[c+4], A*ba+B*o[b+5]+C*o[c+5],renderer.quick?255:A*o[a+6]+B*o[b+6]+C*o[c+6]);
         }else color[j]=rgb;
       }
     }
@@ -229,16 +231,18 @@ function finishSolids(r,p){
       const c=pixels[j], a=c>>>24;
       if(a===255)continue;
       const h=d[j],wx=sx+m[2]*h,wy=sy+m[6]*h,wz=sz+m[10]*h;
-      const occl=lightAmount(map,wx,wy,wz,lx,lz,a===1?.057:.097);
+      const sand=a>=7, sun=sand?min(1,max(0,(a-12)/182)):1;
+      const bias=sand?.054+.14*(1-sun)*(1-sun):.097;
+      const occl=sun>0?lightAmount(map,wx,wy,wz,lx,lz,bias):0;
       let ao=0;
       if(x>radius&&x<W-radius&&y>radius&&y<H-radius){
         const a0=(2*h-d[j-radius]-d[j+radius])*scale;
         const a1=(2*h-d[j-radius*W]-d[j+radius*W])*scale;
         ao=max(0,min(.083,a0*.37))+max(0,min(.083,a1*.37));
       }
-      const shadow=occl*(a===1?.326:.233)*(1-night*.65);
+      const shadow=occl*(sand?.326*sun:.233)*(1-night*.65);
       rnd=(Math.imul(rnd,1664525)+1013904223)|0;
-      const grain=(rnd>>24)*(a===1?.044:.025)*(1-night*.73);
+      const grain=(rnd>>24)*(sand?.044:.025)*(1-night*.73);
       const R=(c&255)*(1-shadow-ao)+grain;
       const G=((c>>8)&255)*(1-1.07*shadow-ao)+grain;
       const B=((c>>16)&255)*(1-.93*shadow-ao)+grain;
@@ -246,47 +250,33 @@ function finishSolids(r,p){
     }
   }
 }
-// Rasterize loose grains into the live depth buffer, never the cached beach.
-// Project the sun onto the camera axes once, then shade in disc coordinates.
+// Fine, matte moving sand. The pile itself is shaded with the beach.
 function sandGrains(r,scene,p){
   const W=r.w,H=r.h,pix=r.pixels,depth=r.depth,grain=scene.grains;
   const ax=p[0]*W*.5,az=p[2]*W*.5,ox=(1+p[3])*W*.5-.5;
   const bx=-p[4]*H*.5,by=-p[5]*H*.5,bz=-p[6]*H*.5,oy=(1-p[7])*H*.5-.5;
-  const scale=sqrt(ax*ax+az*az),dz=sqrt(p[8]*p[8]+p[9]*p[9]+p[10]*p[10]);
-  const sx=(p[24]*ax+p[26]*az)/scale,sy=(p[24]*bx+p[25]*by+p[26]*bz)/scale;
-  const sz=p[24]*p[28]+p[25]*p[29]+p[26]*p[30],up=by/scale;
-  const lx=p[24]/p[25],lz=p[26]/p[25],night=p[31];
-  const red=255*(1-.70*night),green=255*(1-.66*night),blue=255*(1-.48*night);
+  const scale=sqrt(ax*ax+az*az),night=p[31],lx=p[24]/p[25],lz=p[26]/p[25]
+  const red=255*(1-.67*night),green=255*(1-.64*night),blue=255*(1-.44*night)
   for(let i=0;i<scene.grainCount*8;i+=8){
-    const x=grain[i],y=grain[i+1],z=grain[i+2],radius=grain[i+3];
-    const cx=ax*x+az*z+ox,cy=bx*x+by*y+bz*z+oy;
-    const size=max(.68,radius*scale+.12),pad=(size+.5)*1.17;
-    if(cx<-pad||cy<-pad||cx>W+pad||cy>H+pad)continue;
-    const seed=radius*813+grain[i+5]*2.31,stretch=.86+.28*(seed-floor(seed));
-    const rx=(size+.5)*stretch,ry=(size+.5)/stretch;
-    const left=max(0,ceil(cx-rx)),right=min(W-1,floor(cx+rx));
-    const top=max(0,ceil(cy-ry)),bottom=min(H-1,floor(cy+ry));
-    const center=x*p[8]+y*p[9]+z*p[10]+p[11],extent=radius*dz;
-    const wet=grain[i+7],base=1-.15*wet;
-    const R=grain[i+4]*red*base,G=grain[i+5]*green*base,B=grain[i+6]*blue*base;
-    const sun=1-lightAmount(r.map,x,y,z,lx,lz,.038);
-    const invX=1/(size*stretch),invY=stretch/size,bevel=stretch>1?.69:-.69;
+    const x=grain[i],y=grain[i+1],z=grain[i+2]
+    const cx=ax*x+az*z+ox,cy=bx*x+by*y+bz*z+oy
+    if(cx<-2||cy<-3||cx>=W+2||cy>=H+3)continue
+    const size=min(1,max(.36,grain[i+3]*scale))
+    const rx=.48+size,ry=.61+1.76*size
+    const left=max(0,ceil(cx-rx)),right=min(W-1,floor(cx+rx))
+    const top=max(0,ceil(cy-ry)),bottom=min(H-1,floor(cy+ry))
+    const center=x*p[8]+y*p[9]+z*p[10]+p[11]
+    const base=.99-.27*lightAmount(r.map,x,y,z,lx,lz,.038)
+    const R=grain[i+4]*red*base,G=grain[i+5]*green*base,B=grain[i+6]*blue*base
+    const alpha=grain[i+7]*(.21+.34*size)
     for(let j=top;j<=bottom;j++){
-      const v=(j-cy)*invY;
+      const v=(j-cy)/ry
       for(let k=left,q=j*W+k;k<=right;k++,q++){
-        if(center-extent>=depth[q])continue;
-        const u=(k-cx)*invX,d=u*u+v*v;
-        const front=sqrt(max(0,1-d)),stop=center-extent*front;
-        if(stop>=depth[q])continue;
-        const coverage=min(1,.5+size*(1-max((1+d)*.5,abs(bevel*u+.94*v),1.1*abs(u))));
-        if(coverage<=0)continue;
-        const sky=.5+.5*(v*up+front*p[29]);
-        const light=max(0,u*sx+v*sy+front*sz)*sun;
-        const c=pix[q],other=1-coverage;
-        pix[q]=pack((R*(.65+.176*sky+.267*light)+night*9)*coverage+other*(c&255),
-                    (G*(.522+.271*sky+.263*light)+night*6)*coverage+other*(c>>8&255),
-                    (B*(.42+.316*sky+.253*light)+night*14)*coverage+other*(c>>16&255));
-        if(coverage>=.5)depth[q]=stop;
+        if(center>=depth[q])continue
+        const edge=abs((k-cx)/rx+.16*v)+.87*abs(v)
+        if(edge>=1)continue
+        const f=min(1,(1-edge)/.86),a=alpha*f*f*(3-2*f),c=pix[q]
+        pix[q]=pack(R*a+(1-a)*(c&255),G*a+(1-a)*(c>>8&255),B*a+(1-a)*(c>>16&255))
       }
     }
   }

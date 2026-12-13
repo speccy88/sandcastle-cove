@@ -2,6 +2,7 @@ import {Coast,sandColors} from './coast.js'
 import { Ocean } from './hydro.js'
 import { nature,fish } from './nature.js'
 import { SandBed } from './sediment.js'
+import { ceiling } from './grains.js'
 import { model,wall,bridge,collapsingTower,fractures } from './models.js'
 const {sin,cos,hypot,abs,min,max,PI,sqrt,floor}=Math
 export const N=193, DX=.25, EXT=24
@@ -82,8 +83,8 @@ export class Camera{
   }
   pick(px,py,w){
     const [bx,bz]=this.plane(px,py,0),v=this.axes[2],dx=v[0]/v[1],dz=v[2]/v[1]
-    let a=-4,b=4.6
-    for(let y=4.6;y>=-4;y-=.15){
+    let a=-4,b=ceiling+3.2
+    for(let y=b;y>=-4;y-=.15){
       if(y<=w.surface(bx+y*dx,bz+y*dz)){a=y;b=y+.15;break}
     }
     for(let k=0;k<6;k++){
@@ -113,8 +114,8 @@ export class Camera{
     row(24,lz,1,world.time);row(28,v,1,night)
     p.fill(0,32)
     let n=32
-    for(const obj of world.objects)if(obj.kind==='torch'&&n<64){
-      p.set([obj.x,world.height(obj.x,obj.z)+1.66,obj.z,1],n);n+=4
+    for(const obj of world.objects)if(obj.kind==='torch'&&n<64&&world.height(obj.x,obj.z)<obj.anchor+1.58){
+      p.set([obj.x,obj.anchor+1.66,obj.z,1],n);n+=4
     }
     return p
   }
@@ -147,6 +148,13 @@ export function dist(obj,x,z){
   const t=clamp(((x-obj.x)*dx+(z-obj.z)*dz)/(dx*dx+dz*dz||1),0,1)
   return hypot(x-obj.x-dx*t,z-obj.z-dz*t)
 }
+export const objectHeight={tower:2.51,wall:1.24,arch:1.68,bridge:.23,torch:1.58,chest:.8,decor:1.88,shell:.16,star:.11}
+export function baseAt(o,x,z){
+  if(o.x2==null)return o.anchor
+  const u=o.x2-o.x,v=o.z2-o.z
+  const t=clamp(((x-o.x)*u+(z-o.z)*v)/(u*u+v*v||1),0,1)
+  return mix(o.anchor,o.anchor2,t)
+}
 export const radius={tower:1.05,wall:.38,arch:1.25,decor:1.09,bridge:.66,boat:.68,torch:.23,chest:.54,star:.33,shell:.29,crab:.39}
 function cells(x,z,x2,z2,r,cb){
   const a=max(0,floor((min(x,x2)-r)*4+96)),b=min(192,Math.ceil((max(x,x2)+r)*4+96))
@@ -162,10 +170,15 @@ export class World{
     this.erosion=true
     this.terrainInterval=.125
     this.shade=new Float32Array(N*N)
+    this.shadeTop=new Float32Array(N*N)
+    this.tops=new Float32Array(N*N)
+    this.fixed=new Array(N*N)
+    this.drawHeight=new Float32Array(N*N)
     this.waterline=new Float32Array(N*N)
     this.lastHull=new WeakMap()
     this.height=(x,z)=>sample(this.h,x,z)
     this.surface=(x,z)=>sample(this.h,x,z)+sample(this.ocean.depth,x,z)
+    this.brushTop=(x,z)=>max(this.surface(x,z),this.tops[idAt(x,z)])
     this.generate(config)
   }
   extend(extent){
@@ -248,26 +261,41 @@ export class World{
     const {h,shade,ocean,scene,objects}=this
     const m=scene[2];m.clear()
     this.bed.reanchor=false
-    ocean.barrier.fill(-10);shade.fill(0)
+    ocean.barrier.fill(-10);shade.fill(0);this.shadeTop.fill(-10)
+    this.tops.fill(-10);this.fixed.fill(null)
     for(const o of objects){
-      const {kind,x,z,x2,z2,yaw=0,scale=1}=o,y=this.height(x,z)
+      const {kind,x,z,x2,z2,yaw=0,scale=1}=o
       if(kind==='boat'||kind==='crab')continue
+      // A rebuild changes which parts are covered, never the placement plane.
+      // Older tower saves already have a foundation sample. Other legacy
+      // objects acquire their missing placement coordinates once on load.
+      o.anchor??=o.base??this.height(x,z)
       this.bed.mark(o)
+      if(x2!=null)o.anchor2??=this.height(x2,z2)
+      const y=o.anchor
       if(kind==='tower'){
         o.drawnDamage=o.damage||0
-        model(m,kind,x,max(y,o.base)-o.drawnDamage*.12,z,yaw,scale,0,o.leanX,o.leanZ,o.drawnDamage)
+        model(m,kind,x,y-o.drawnDamage*.12,z,yaw,scale,0,o.leanX,o.leanZ,o.drawnDamage)
       }else if(kind==='wall'||kind==='bridge'){
         const f=kind==='wall'?wall:bridge
-        f(m,x,y,z,x2,this.height(x2,z2),z2)
+        f(m,x,y,z,x2,o.anchor2,z2)
       }else model(m,kind,x,y,z,yaw,scale)
       const r=radius[kind]*scale
       cells(x,z,x2??x,z2??z,r+1,(i,a,b)=>{
         const d=dist(o,a,b)
-        const delta=abs((a-x)*cos(yaw)-(b-z)*sin(yaw))
+        const delta=kind==='arch'?abs((a-x)*cos(yaw)-(b-z)*sin(yaw)):0
         const edge=kind==='arch'?abs((a-x)*sin(yaw)+(b-z)*cos(yaw)):0
-        if(kind==='wall'&&d<.36||kind==='tower'&&d<r*.92||kind==='arch'&&delta>.65&&delta<1.26&&edge<.44){
-          ocean.barrier[i]=max(ocean.barrier[i],h[i]+(kind==='tower'?2.48:1.21))
+        const top=baseAt(o,a,b)+objectHeight[kind]*scale
+        const footprint=kind==='arch'?delta<1.26&&edge<.44:d<r*(kind==='tower'?.94:1)
+        if(footprint&&top>this.tops[i]){
+          this.tops[i]=top;this.fixed[i]=o
         }
+        // The water solver takes max(sand, sill). Both refer to absolute
+        // elevations, so a submerged or buried wall cannot grow a new crest.
+        if(kind==='wall'&&d<.36||kind==='tower'&&d<r*.92||kind==='arch'&&delta>.65&&footprint){
+          ocean.barrier[i]=max(ocean.barrier[i],top)
+        }
+        this.shadeTop[i]=max(this.shadeTop[i],min(top,baseAt(o,a,b)+.47))
         const ao=kind==='arch'&&delta<.65?.12:kind==='decor'?.094:.21
         shade[i]=max(shade[i],ao*(1-smooth(r*.55,r+.61,d)))
       })
@@ -283,14 +311,22 @@ export class World{
   }
   ground(){
     this.bed.render=false
-    const {h,scene,shade}=this,m=scene[0],v=m.data
+    const {scene,shade,drawHeight:h}=this,m=scene[0],v=m.data
+    const layer=this.bed.layer
+    this.bed.hasLayer=this.bed.grains.n>0
+    if(!this.bed.hasLayer)h.set(this.h)
+    else for(let i=0;i<h.length;i++){
+      const sum=layer[i]*4+(layer[i-1]||0)+(layer[i+1]||0)+(layer[i-N]||0)+(layer[i+N]||0)
+      h[i]=this.h[i]+min(.25,.116*sum)
+    }
     const sand=sandColors[this.config.sand]||sandColors[0]
     for(let i=0;i<h.length;i++){
       const q=i*10,j=i%N
       const a=h[j?i-1:i]-h[j<N-1?i+1:i], b=h[i>=N?i-N:i]-h[i<h.length-N?i+N:i]
       const l=1/sqrt(a*a+b*b+.25)
       v[q+1]=h[i];v[q+3]=a*l;v[q+4]=.5*l;v[q+5]=b*l
-      const f=(1-shade[i])*(.91+.09*smooth(.06,.43,h[i]))*(1+.02*sin(i*1234.62))
+      const occlusion=shade[i]?(1-smooth(this.shadeTop[i]-.18,this.shadeTop[i]+.14,h[i]))*shade[i]:0
+      const f=(1-occlusion)*(.91+.09*smooth(.06,.43,h[i]))*(1+.02*sin(i*1234.62))
       const t=smooth(-.13,-2.85,h[i])
       v[q+6]=f*mix(sand[0],.27,t);v[q+7]=f*mix(sand[1],.73,t);v[q+8]=f*mix(sand[2],.76,t)
     }
@@ -310,8 +346,8 @@ export class World{
       if(h!==this.h||g.n>=8350){
         g.pack(h,a,b,g.massScale*radius**3)
       }else{
-        const y=max(this.height(a,b)+.05,f.y)+r*g.random()*.36
-        g.spawn(a,y,b,u*1.35+dx*.36,g.random()*.88-.18,v*1.35+dz*.36,radius,this.ocean.wet[idAt(a,b)])
+        const y=max(this.height(a,b)+.05,f.y)+r*g.random()*.17
+        g.spawn(a,y,b,u*.68+dx*.19,g.random()*.24-.16,v*.68+dz*.19,radius,this.ocean.wet[idAt(a,b)])
       }
     }
     if(h===this.h)f.released=end
@@ -319,7 +355,7 @@ export class World{
   collapse(o){
     const {x,z,yaw=0,scale=1}=o,n=hypot(o.leanX,o.leanZ)
     const dx=n?o.leanX/n:1,dz=n?o.leanZ/n:0
-    const f={x,z,y:max(o.base,this.height(x,z))-.12,yaw,scale,dx,dz,seed:idAt(x,z),start:this.time}
+    const f={x,z,y:o.anchor-.12,yaw,scale,dx,dz,seed:idAt(x,z),start:this.time}
     f.parts=fractures(f,this.height)
     f.debris=f.parts.slice(0,10).map((p,i)=>({
       x:x+(p.px+p.vx*p.hit)*scale,z:z+(p.pz+p.vz*p.hit)*scale,
@@ -340,7 +376,11 @@ export class World{
     const lo=max(0,t-.73/len),hi=min(1,t+.73/len)
     const rem=(a,b)=>{
       if((b-a)*len<.52)return
-      this.objects.push({kind:'wall',x:o.x+u*a,z:o.z+v*a,x2:o.x+u*b,z2:o.z+v*b,placed:o.placed})
+      const foot=o.foot.slice()
+      const count=max(1,Math.ceil((b-a)*len/.52))
+      this.objects.push({kind:'wall',x:o.x+u*a,z:o.z+v*a,x2:o.x+u*b,z2:o.z+v*b,placed:o.placed,
+        anchor:mix(o.anchor,o.anchor2,a),anchor2:mix(o.anchor,o.anchor2,b),
+        foot:Array.from({length:count},(_,k)=>foot[min(foot.length-1,floor(mix(a,b,(k+.5)/count)*foot.length))])})
     }
     this.objects.splice(this.objects.indexOf(o),1)
     rem(0,lo);rem(hi,1)
@@ -423,7 +463,7 @@ export class World{
     if(s.breaking<.02)return
     // Sparse droplets peel off the steepest advancing parts of a breaker.
     // Rotate the samples each step to avoid a fixed lattice of spray.
-    for(let i=(s.time*24|0)*13%17;i<this.h.length&&this.particles.length<144;i+=17){
+    for(let i=(s.time*24|0)*13%29;i<this.h.length&&this.particles.length<54;i+=29){
       if(s.crest[i]<.47||this.h[i]<-1.55)continue
       const u=s.vx[i],v=s.vz[i]
       if(u*u+v*v<.62)continue
@@ -431,14 +471,14 @@ export class World{
       const speed=1.15+Math.random()*.72
       this.particles.push({x,z,y:this.h[i]+s.depth[i]+.04,
         dx:u*speed+Math.random()*.45-.22,dz:v*speed+Math.random()*.45-.22,
-        dy:1.15+Math.random()*1.19,t:this.time,col:'#edffff',size:.016+.022*Math.random()})
+        dy:.49+Math.random()*.69,t:this.time,col:'#edffff',size:.008+.009*Math.random()})
     }
   }
   spray(x,z,col){
-    const y=this.surface(x,z)+.12
-    for(let k=0;k<13;k++){
-      const a=Math.random()*6.28,r=1+2*Math.random()
-      this.particles.push({x,z,y,dx:cos(a)*r,dz:sin(a)*r,dy:2+Math.random()*2.6,col,t:this.time})
+    const y=this.surface(x,z)+.035
+    for(let k=0;k<3;k++){
+      const a=Math.random()*6.28,r=.27+.35*Math.random()
+      this.particles.push({x,z,y,dx:cos(a)*r,dz:sin(a)*r,dy:.8+Math.random()*.67,col,size:.014,t:this.time})
     }
     if(this.particles.length>120)this.particles.splice(0,this.particles.length-120)
   }
@@ -487,7 +527,8 @@ export class World{
         const a=x+.58*sin(t*.84+z),b=z+sin(t*.9)*.14
         model(m,kind,a,this.height(a,b),b,yaw+.18*cos(t*1.3),scale,t)
       }else if(kind==='torch'){
-        const h=this.height(x,z)+1.68
+        if(this.height(x,z)>=o.anchor+1.58)continue
+        const h=o.anchor+1.68
         const r=.068+.018*sin(14*t+x)
         for(let i=0;i<6;i++){
           const a=i*PI/3,b=a+PI/3
@@ -497,7 +538,7 @@ export class World{
     }
     this.particles=this.particles.filter(p=>t-p.t<.49)
     for(const p of this.particles){
-      const dt=t-p.t,r=(p.size||.055)*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-(p.size?6.5:10)*dt)
+      const dt=t-p.t,r=p.size*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-6.5*dt)
       m.tri([x-r,y,z],[x+r,y,z+r],[x,y+r*2,z-r],p.col)
     }
     for(const f of this.falls)collapsingTower(m,f,t-f.start,this.height)
@@ -519,26 +560,50 @@ export class World{
     }
     if(m.count>this.hullStart)m.rev++
   }
-  // Holding Raise pours entirely loose material. The pile and its angle
-  // of repose are the result of contacts, friction and sliding.
+  // Wrap the stroke around the occupied footprint. The central part of the
+  // mound is supported by the structure, with loose grains on its flanks.
+  cover(x,z){
+    const k=idAt(x,z),o=this.fixed[k]
+    if(!o)return 0
+    const scale=o.scale||1
+    const crest=this.tops[k]+(o.kind==='tower'?1.5*scale:0)
+    return min(1.12,radius[o.kind])*scale*(1-smooth(crest+.55,crest+1.35,this.height(x,z)))
+  }
+  strokeMargin(tool,x,z){
+    const o=this.fixed[idAt(x,z)]
+    if(!o||tool!=='raise'&&!(tool==='dig'&&this.height(x,z)>baseAt(o,x,z)+.035))return 0
+    return this.cover(x,z)*(o.kind==='tower'?1.92:1.35)
+  }
+  bucketHeight(x,z){
+    return this.brushTop(x,z)+.62
+  }
   pour(x,z,r,dt){
-    const g=this.bed.grains
-    const width=r*.262,amount=Math.round(2480*r*dt)
-    const top=this.surface(x,z)+1.06
+    const g=this.bed.grains,cover=this.cover(x,z)
+    // Fill the space around immovable pieces as packed sand. A narrow loose
+    // stream alone would slide off the collision sill, leaving a permanent
+    // hole under the mound. The spill on the bank still rolls and settles.
+    if(cover){
+      this.sculpt('raise',x,z,r,dt*(.56+.36*r),false)
+      this.bed.render=true
+    }
+    const width=r*.27,amount=Math.round((cover?720:2480)*r*dt)
+    const top=this.bucketHeight(x,z)
     for(let n=0;n<amount&&g.n<8050;n++){
-      const t=g.random()*2*PI,d=width*sqrt(g.random())
+      const t=g.random()*2*PI,d=cover*1.07+width*sqrt(g.random())
       const a=x+d*cos(t),b=z+d*sin(t)
-      if(abs(a)>23.52||abs(b)>23.52||this.height(a,b)>3.48)continue
-      const y=max(top-.16*g.random(),this.height(a,b)+.2)
-      g.spawn(a,y,b,.37*(g.random()-.5),-1.6-g.random(),.37*(g.random()-.5),.024+.022*g.random())
+      if(abs(a)>23.52||abs(b)>23.52||this.height(a,b)>ceiling-.12)continue
+      const y=cover?this.height(a,b)+.14+.14*g.random():max(top-.14*g.random(),this.height(a,b)+.2)
+      if(this.ocean.barrier[idAt(a,b)]>y)continue
+      g.spawn(a,y,b,.22*(g.random()-.5),-1.18-g.random(),.22*(g.random()-.5),.024+.022*g.random())
     }
   }
   sculpt(tool,x,z,r,power,loose=true){
     const {h,ocean}=this
     const source=tool==='smooth'?h.slice():h
-    cells(x,z,x,z,r,(i,a,b)=>{
+    const cover=this.strokeMargin(tool,x,z)
+    cells(x,z,x,z,r+cover,(i,a,b)=>{
       if(abs(a)>23.64||abs(b)>23.64)return
-      const d=((x-a)**2+(z-b)**2)/(r*r)
+      const d=(max(0,hypot(x-a,z-b)-cover*.31)/(r+cover*.69))**2
       if(d>1)return
       const w=(1-smooth(.12,1,d))*power
       if(tool==='smooth'){
@@ -547,21 +612,20 @@ export class World{
         h[i]=mix(h[i],sum/9,clamp(w*1.76,0,1))
       }else{
         const prev=h[i]
-        h[i]=clamp(h[i]+(tool==='raise'?1:-1)*w,-3.45,3.72)
-        // A brush stroke packs the base immediately and throws the loose
-        // upper layer. A shovel scoops most of its cut away, spilling the rest.
+        h[i]=clamp(h[i]+(tool==='raise'?1:-1)*w,-3.45,ceiling)
+        // Only the thin disturbed surface spills over the edge of a stroke.
         const g=this.bed.grains,raise=tool==='raise'
         if(this.erosion&&w>.01)this.bed.disturb(i)
         if(loose&&abs(a)<23.48&&abs(b)<23.48&&ocean.barrier[i]<=prev){
-          let load=raise?min(.092,(h[i]-prev)*.36):min(.058,(prev-h[i])*.17)
+          let load=raise?min(.043,(h[i]-prev)*.13):min(.027,(prev-h[i])*.068)
           const top=raise?h[i]:prev,ax=(a-x)/r,az=(b-z)/r
           while(load>.004&&g.n<7700){
             const radius=.025+.024*g.random()
             if(g.massScale*radius**3>load)break
-            const q=raise?.58:2.2
-            const mass=g.spawn(a+.22*(g.random()-.5),top+.09+g.random()*(raise?.47:.17),
-              b+.22*(g.random()-.5),q*ax+.54*(g.random()-.5),raise?-.62*g.random():1.2+g.random()*1.4,
-              q*az+.54*(g.random()-.5),radius,ocean.wet[i])
+            const q=raise?.22:.82
+            const mass=g.spawn(a+.22*(g.random()-.5),top+.036+g.random()*(raise?.085:.05),
+              b+.22*(g.random()-.5),q*ax+.23*(g.random()-.5),raise?-.3*g.random():.14+g.random()*.18,
+              q*az+.23*(g.random()-.5),radius,ocean.wet[i])
             if(raise)h[i]-=mass
             load-=mass
           }

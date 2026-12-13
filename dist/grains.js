@@ -2,7 +2,8 @@
 // the ocean. One particle represents a coarse grain of variable size.
 // Its packed volume includes a pore fraction of 0.39.
 const {min,max,sqrt,floor,round,abs}=Math
-const capacity=8400, skin=3600, fields=18
+export const ceiling=6.4
+const capacity=8400, fields=18
 const X=0,Y=1,Z=2,VX=3,VY=4,VZ=5,R=6,MASS=7,TONE=8,AGE=9,
   PX=10,PY=11,PZ=12,LASTX=13,LASTY=14,LASTZ=15,WET=16,REST=17
 const lower=-23.59,upper=23.59
@@ -16,15 +17,14 @@ export class Grains{
     this.p=new Float32Array(capacity*fields)
     this.head=new Int32Array(stride*stride)
     this.next=new Int32Array(capacity)
-    this.skin=new Float32Array(skin*5)
-    this.draw=new Float32Array((capacity+skin)*8)
+    this.draw=new Float32Array(capacity*8)
     this.inv=1/sea.dx
     this.center=(sea.N-1)/2
     this.massScale=4*Math.PI/3/.61*this.inv*this.inv
     this.reset()
   }
   reset(){
-    this.n=0;this.visible=0;this.tip=0;this.seed=6479231
+    this.n=0;this.seed=6479231
     this.collisions=0;this.packed=0;this.volume=0
   }
   random(){
@@ -44,7 +44,7 @@ export class Grains{
     p[i+X]=p[i+LASTX]=clamp(x);p[i+Y]=p[i+LASTY]=y;p[i+Z]=p[i+LASTZ]=clamp(z)
     p[i+VX]=vx;p[i+VY]=vy;p[i+VZ]=vz
     p[i+R]=r;p[i+MASS]=this.massScale*r*r*r
-    p[i+TONE]=.75+.29*this.random()+.095*this.random()
+    p[i+TONE]=.89+.12*this.random()+.055*this.random()
     p[i+AGE]=p[i+REST]=0;p[i+WET]=wet
     return p[i+MASS]
   }
@@ -52,7 +52,7 @@ export class Grains{
   // When a pile reaches the build limit, spill excess onto a lower neighbor.
   add(h,k,v){
     if(v<=0)return
-    if(h[k]+v<=3.72){h[k]+=v;return}
+    if(h[k]+v<=ceiling){h[k]+=v;return}
     const {N}=this.sea
     for(let ring=1;ring<N;ring++){
       let best=k
@@ -61,7 +61,7 @@ export class Grains{
         const z=(k/N|0)+(side>=2?j:side===0?ring:-ring)
         if(x>0&&z>0&&x<N-1&&z<N-1&&h[x+z*N]<h[best])best=x+z*N
       }
-      if(h[best]+v<3.72){h[best]+=v;return}
+      if(h[best]+v<ceiling){h[best]+=v;return}
     }
     h[k]+=v
   }
@@ -121,7 +121,7 @@ export class Grains{
         const lift=min(1.1,(vx[k]*vx[k]+vz[k]*vz[k])*.21+crest[k]*.82)
         // Buoyancy, velocity-dependent drag, and turbulence at a breaking crest.
         u+=(vx[k]-u)*min(.78,drag);w+=(vz[k]-w)*min(.78,drag)
-        v+=dt*sub*(3.7+lift*(5.5+4*this.random()))-min(.65,drag*.83)*v
+        v+=dt*sub*(3.7+lift*(3.7+2.4*this.random()))-min(.65,drag*.83)*v
         p[i+WET]=1
       }
       p[i+X]=clamp(x+u*dt);p[i+Y]=y+v*dt;p[i+Z]=clamp(z+w*dt)
@@ -175,15 +175,16 @@ export class Grains{
       if(p[i+REST]>.095||(p[i+AGE]>3&&y-floorY<r*1.3)){
         this.pack(h,x,z,p[i+MASS])
         this.volume+=p[i+MASS]/(L*L);this.packed++
-        const q=this.tip*5
-        this.skin[q]=x;this.skin[q+1]=floorY;this.skin[q+2]=z
-        this.skin[q+3]=r;this.skin[q+4]=p[i+TONE]
-        this.tip=(this.tip+1)%skin;this.visible=min(skin,this.visible+1)
         const last=--this.n*fields
         if(last!==i)for(let c=0;c<fields;c++)p[i+c]=p[last+c]
         continue
       }
-      const f=min(1,5.6/sqrt(u*u+v*v+w*w+1e-9))
+      // Overlap corrections in a dense scoop must not create a jet of sand.
+      // Preserve downhill motion and the current, dissipate upward rebound.
+      if(v>0)v=min(v*.48,.38)
+      const horizontal=min(1,(depth[k]>.02?2.15:1.34)/sqrt(u*u+w*w+1e-9))
+      u*=horizontal;w*=horizontal
+      const f=min(1,4.4/sqrt(u*u+v*v+w*w+1e-9))
       p[i+VX]=u*f;p[i+VY]=v*f;p[i+VZ]=w*f
       p[i+X]=x;p[i+Y]=y;p[i+Z]=z
     }
@@ -202,36 +203,41 @@ export class Grains{
       this.resolve(dt/steps)
     }
   }
-  load(field){
-    const {p,center:C,inv:L}=this,N=this.sea.N
-    field.fill(0)
+  // The shallow mobile layer is drawn as part of the bank, with its
+  // own fine sand texture. It is still simulated as independent grains.
+  load(field,layer){
+    const {p,center:C,inv:L}=this,{N,depth}=this.sea
+    field.fill(0);layer.fill(0)
     for(let i=0;i<this.n*fields;i+=fields){
-      const k=round(p[i+X]*L+C)+N*round(p[i+Z]*L+C)
+      const x=p[i+X],z=p[i+Z],k=round(x*L+C)+N*round(z*L+C)
       field[k]+=p[i+MASS]
+      if(depth[k]>.06)continue
+      const gap=p[i+Y]-this.level(x,z)
+      if(gap>.36)continue
+      const a=x*L+C,b=z*L+C,u=a-(a|0),v=b-(b|0),j=(a|0)+N*(b|0)
+      const m=p[i+MASS]*min(1,(.36-gap)*4)*(1-depth[k]/.06)
+      layer[j]+=m*(1-u)*(1-v);layer[j+1]+=m*u*(1-v)
+      layer[j+N]+=m*(1-u)*v;layer[j+N+1]+=m*u*v
     }
   }
   render(scene,alpha,color){
-    const {p,draw:g,skin:S,center:C,inv:L}=this,{N,wet}=this.sea
+    const {p,draw:g,center:C,inv:L}=this,{N,depth}=this.sea
     let j=0
     for(let i=0;i<this.n*fields;i+=fields){
-      g[j++]=p[i+LASTX]+alpha*(p[i+X]-p[i+LASTX])
-      g[j++]=p[i+LASTY]+alpha*(p[i+Y]-p[i+LASTY])
-      g[j++]=p[i+LASTZ]+alpha*(p[i+Z]-p[i+LASTZ])
-      g[j++]=p[i+R]
-      const t=p[i+TONE]
+      const x=p[i+LASTX]+alpha*(p[i+X]-p[i+LASTX])
+      const y=p[i+LASTY]+alpha*(p[i+Y]-p[i+LASTY])
+      const z=p[i+LASTZ]+alpha*(p[i+Z]-p[i+LASTZ])
+      const k=round(x*L+C)+N*round(z*L+C)
+      // In water the transported mass is already visible as suspended silt.
+      // Only drifting fines above the bank need an individual rendering.
+      if(depth[k]>.052)continue
+      const gap=y-this.level(x,z)
+      if(gap<.015)continue
+      const strength=min(1,(gap-.015)*5)*(1-depth[k]/.052)
+      const t=p[i+TONE]*(1-.095*p[i+WET])
+      g[j++]=x;g[j++]=y;g[j++]=z;g[j++]=p[i+R]*.19
       g[j++]=min(1,color[0]*t);g[j++]=min(1,color[1]*t);g[j++]=min(1,color[2]*t)
-      g[j++]=p[i+WET]
-    }
-    // Retain the exposed tips of recently packed grains until buried or eroded.
-    // These are already in h and are never counted twice in the physics.
-    for(let i=0;i<this.visible*5;i+=5){
-      const x=S[i],z=S[i+2],r=S[i+3]
-      if(!r)continue
-      const y=this.level(x,z),dy=y-S[i+1]
-      if(dy>r*1.65||dy<-r){S[i+3]=0;continue}
-      g[j++]=x;g[j++]=y-.27*r;g[j++]=z;g[j++]=r*.92
-      g[j++]=min(1,color[0]*S[i+4]);g[j++]=min(1,color[1]*S[i+4]);g[j++]=min(1,color[2]*S[i+4])
-      g[j++]=wet[round(x*L+C)+N*round(z*L+C)]
+      g[j++]=strength
     }
     scene.grains=g;scene.grainCount=j/8
   }
