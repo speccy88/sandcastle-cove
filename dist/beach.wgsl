@@ -69,7 +69,9 @@ fn shadows(p:vec3f,n:vec3f)->f32 {
   let b=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(-off,off),z);
   let c=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(off,-off),z);
   let d=textureSampleCompareLevel(shadowMap,cmp,uv+vec2f(-off,-off),z);
-  return (a+b+c+d)*.25;
+  // Keep the last texel of the local shadow map from streaking to infinity.
+  let limit=max(abs(sc.x),abs(sc.y));
+  return mix((a+b+c+d)*.25,1.,smoothstep(.91,.998,limit));
 }
 fn noise(p:vec2f)->vec4f {
   return textureSampleLevel(atlas,samp,p,0.);

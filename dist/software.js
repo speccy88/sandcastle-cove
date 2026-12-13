@@ -2,13 +2,29 @@
 // lets us reuse the opaque buffers until the terrain or the camera changes.
 const {ceil, floor, min, max, abs, sqrt, sin, cos, exp, round} = Math;
 const SS = 1536, SC = SS / 64;
-// Use a coarser copy of the surface topology during camera motion.
-const coarse = new Uint32Array(96*96*6);
-for(let j=2,k=0;j<193;j+=2)for(let i=2;i<193;i+=2){
-  const d=i+193*j;
-  coarse[k++]=d-388;coarse[k++]=d-2;coarse[k++]=d;
-  coarse[k++]=d;coarse[k++]=d-386;coarse[k++]=d-388;
+// During camera motion halve the inner grid resolution, except at the
+// outermost edges. Every exterior vertex still has a matching inner point.
+function previewGrid(){
+  const faces=[]
+  for(let j=2;j<193;j+=2)for(let i=2;i<193;i+=2){
+    const d=i+193*j
+    if(j>2&&i>2&&j<192&&i<192){
+      faces.push(d-388,d-2,d, d,d-386,d-388)
+      continue
+    }
+    const rim=[d-388]
+    if(i===2)rim.push(d-195)
+    rim.push(d-2)
+    if(j===192)rim.push(d-1)
+    rim.push(d)
+    if(i===192)rim.push(d-193)
+    rim.push(d-386)
+    if(j===2)rim.push(d-387)
+    for(let k=0;k<rim.length;k++)faces.push(d-194,rim[k],rim[(k+1)%rim.length])
+  }
+  return new Uint32Array(faces)
 }
+const coarse=previewGrid()
 
 const pack = (r,g,b,a=255) => min(255,max(0,r)) | min(255,max(0,g))<<8 |
   min(255,max(0,b))<<16 | a<<24;
@@ -58,7 +74,7 @@ function oceanPalette(night){
 // Light-space XY coordinates are the horizontal intersection of a ray
 // with sea level. A height buffer suffices for all islands and slopes.
 function drawShadow(map,mesh,lx,lz){
-  const v=mesh.data, ind=mesh.indices, n=ind?ind.length:mesh.count;
+  const v=mesh.data, ind=mesh.indices, n=mesh.elements??(ind?ind.length:mesh.count);
   for(let i=0;i<n;i+=3){
     const a=(ind?ind[i]:i)*10,b=(ind?ind[i+1]:i+1)*10,c=(ind?ind[i+2]:i+2)*10;
     const ah=v[a+1],bh=v[b+1],ch=v[c+1];
@@ -139,7 +155,7 @@ function transform(renderer,mesh,p,kind) {
   return o;
 }
 function solids(renderer,mesh,p,kind){
-  const cursor=kind===5, v=mesh.data, ind=renderer.quick&&kind===0&&mesh.count===193*193?coarse:mesh.indices, n=ind?ind.length:mesh.count;
+  const cursor=kind===5, v=mesh.data, ind=renderer.quick&&kind===0&&mesh.count===193*193?coarse:mesh.indices, n=mesh.elements??(ind?ind.length:mesh.count);
   const color=renderer.pixels, depth=renderer.depth, W=renderer.w,H=renderer.h;
   const o=transform(renderer,mesh,p,kind), smooth=kind===0;
   for(let k=0;k<n;k+=3){
@@ -227,7 +243,7 @@ function finishSolids(r,p){
 // Draw the translucent surface after ships and marine life, before cursors.
 // Lookup tables approximate the absorption of light at each water depth.
 function water(r,mesh,p){
-  const o=transform(r,mesh,p,4),v=mesh.data,ind=r.quick&&mesh.count===193*193?coarse:mesh.indices,n=ind?ind.length:mesh.count;
+  const o=transform(r,mesh,p,4),v=mesh.data,ind=r.quick&&mesh.count===193*193?coarse:mesh.indices,n=mesh.elements??(ind?ind.length:mesh.count);
   const W=r.w,H=r.h,color=r.pixels,depth=r.depth,pal=r.palette,tile=r.texture;
   const m=r.inv, t=p[27], day=1-p[31];
   const sx=37*(m[0]-m[4]*m[2]/m[6]), sy=37*(m[1]-m[5]*m[2]/m[6]);
@@ -341,6 +357,11 @@ export class Software {
         shadowChanged=true;
       }
     }
+    if(this.outer!==scene[6]||this.outerRev!==scene[6]?.rev){
+      this.outer=scene[6]
+      this.outerRev=scene[6]?.rev
+      shadowChanged=true
+    }
     if(!prev||prev[24]!==p[24]||prev[25]!==p[25]||prev[26]!==p[26])shadowChanged=true;
     if(shadowChanged && interactive && prev){
       this.pending=true;
@@ -349,6 +370,7 @@ export class Software {
       this.pending=false;
       this.map.fill(-100);
       for(let i=0;i<3;i++)drawShadow(this.map,scene[i],p[24]/p[25],p[26]/p[25]);
+      if(this.outer)for(const i of [6,8])drawShadow(this.map,scene[i],p[24]/p[25],p[26]/p[25])
       changed=true;
     }
     if(!prev||prev[31]!==p[31])this.palette=oceanPalette(p[31]);
@@ -360,6 +382,7 @@ export class Software {
       this.pixels.fill(pack(185-148*night,166-140*night,142-103*night));
       this.depth.fill(2);
       for(let i=0;i<3;i++)solids(this,scene[i],p,i);
+      if(this.outer){solids(this,scene[6],p,0);solids(this,scene[8],p,1)}
       if(!interactive)finishSolids(this,p);
       this.still.set(this.pixels);
       this.stillDepth.set(this.depth);
@@ -370,6 +393,7 @@ export class Software {
     if(this.flags.count)solids(this,this.flags,p,3);
     if(scene[3].count)solids(this,scene[3],p,3);
     water(this,scene[4],p);
+    if(this.outer)water(this,scene[7],p);
     if(scene[5].count)solids(this,scene[5],p,5);
     this.ctx.putImageData(this.image,0,0);
   }

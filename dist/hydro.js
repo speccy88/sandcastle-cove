@@ -5,6 +5,14 @@
 const { min, max, abs, sin, cos, exp } = Math
 const T = 1/24, ANG = 2*Math.PI/6.45
 
+// Spatial coefficients for both the incoming waves and the distant sea.
+export function wavePhase(x,z,out,i=0){
+  const phase=ANG*(.963*x+.269*z)/3.76
+  const other=2*ANG*(.852*x-.524*z)/3.76
+  out[i]=cos(phase);out[i+1]=sin(phase)
+  out[i+2]=cos(other);out[i+3]=sin(other)
+}
+
 function edge(a, b, sill, q, gravity, damp, shallow, limit) {
   const l = max(0,a-sill), r = max(0,b-sill)
   const h = (l+r)*.5
@@ -36,26 +44,31 @@ export class Ocean {
     // Open boundaries. A narrow sponge layer absorbs reflections and
     // drives a traveling wave from the right with a small cross swell.
     const seats=N*N-max(0,N-2*Math.ceil(2.25/dx))**2
+    // The rate of change in the absorbing layer includes the prescribed
+    // tide. Do not turn that external forcing into a square line of foam.
+    this._breaking = make()
     this._rim = new Int32Array(seats)
     this._gain = new Float32Array(seats)
     this._cos = new Float32Array(seats)
     this._sin = new Float32Array(seats)
     this._c2 = new Float32Array(seats)
     this._s2 = new Float32Array(seats)
+    const coeff=new Float32Array(4)
+    this.swell=new Float32Array(4)
     let n = 0
     const c=(N-1)*.5
     for (let j=0; j<N; ++j) for (let i=0; i<N; ++i) {
       const k=j*N+i
-      const f=1-min(i,j,N-1-i,N-1-j)*dx/2.25
+      const distance=min(i,j,N-1-i,N-1-j)*dx
+      const weight=min(1,max(0,(distance-1.25)/3.25))
+      this._breaking[k]=weight*weight*(3-2*weight)
+      const f=1-distance/2.25
       if (f <= 0) continue
       const x=(i-c)*dx, z=(j-c)*dx
-      const phase=ANG*(.963*x+.269*z)/3.76
-      const other=2*ANG*(.852*x-.524*z)/3.76
+      wavePhase(x,z,coeff)
       this._gain[n]=f*f
-      this._cos[n]=cos(phase)
-      this._sin[n]=sin(phase)
-      this._c2[n]=cos(other)
-      this._s2[n]=sin(other)
+      this._cos[n]=coeff[0];this._sin[n]=coeff[1]
+      this._c2[n]=coeff[2];this._s2[n]=coeff[3]
       this._rim[n++]=k
     }
     this._count=n
@@ -63,6 +76,7 @@ export class Ocean {
   }
 
   reset() {
+    this.swell.fill(0)
     this.level=0
     this.time=0
     this._surge=-100
@@ -131,6 +145,7 @@ export class Ocean {
     const scale=waves*(.065+.039*waves)
     const s1=sin(a)*scale,c1=cos(a)*scale
     const s2=sin(2*a+.9)*scale*.33,c2=cos(2*a+.9)*scale*.33
+    this.swell[0]=s1;this.swell[1]=c1;this.swell[2]=s2;this.swell[3]=c2
     const { _count,_cos,_sin,_c2,_s2,_rim,_gain }=this
     for (let p=0;p<_count;++p) {
       const i=_rim[p]
@@ -175,7 +190,10 @@ export class Ocean {
       // turbulent drops. Decay is independent of render frame rate.
       const speed=abs(ux)+abs(uz)
       const shore=max(0,1-water*7.5)*min(.94,.08+speed*.91+abs(diff)*28)
-      const broken=max(0,abs(diff)*6.8+speed*.34-.46)
+      // Strong currents break near the beach. In deep water the same
+      // front passes as swell, while object splashes remain visible.
+      const breaker=min(1,max(0,(1.95-water)*1.16))
+      const broken=max(0,abs(diff)*6.8+speed*.34-.46)*breaker*this._breaking[i]
       foam[i]=min(1,max(foam[i]*fade,shore,broken))
     }
   }

@@ -413,3 +413,35 @@ export function fish(m,time,heightAt) {
     }
   }
 }
+
+// Small, sparse groups continue the dunes and reefs into the distance.
+// Keep these independent of edits and let their density fall with distance.
+export function coastalDetails(m,{seed=7241,layout='Island',heightAt}) {
+  const first=m.count, base=seed+layout.length*7499
+  for(let i=0;i<88;++i) {
+    const r=random(base+Math.imul(i,0x4a667473))
+    const distance=25+29*(1-sqrt(r())), side=(i%4<2?1:-1)*distance
+    const along=distance*(2*r()-1)
+    const x=i%2?along:side, z=i%2?side:along, y=heightAt(x,z)
+    const submerged=y<-.45, dune=y>.4 && r()<.77
+    const size=dune?.23+r()*.29:.41+r()**1.6*.86
+    const color=pick(r,submerged?reefStone:shoreStone)
+    const sink=.045+.003*(distance-25)
+    if(!dune && distance>=24.75+size*1.3)
+      stone(m,r,[x,y-sink,z],size,size*(.71+r()*.62),color,6)
+    const angle=r()*TAU, count=2+floor(r()*3)
+    for(let j=0;j<count;++j) {
+      const a=angle+j*2.4, d=size*(.74+r()*.74)
+      const u=x+cos(a)*d, v=z+sin(a)*d, h=heightAt(u,v)
+      const pos=[u,h-sink,v], s=size*(.25+r()*.42)
+      if(max(abs(u),abs(v))<24.75+max(.86,s))continue
+      if(h>.30 && (dune || r()<.56))
+        grass(m,r,pos,.26+r()*.31)
+      else if(h<-.55 && r()<.35)
+        grass(m,r,pos,min(-h,.38+r()*.39),true)
+      else
+        chip(m,r,pos,s,s*(.62+r()*.67),color,5,true)
+    }
+    if(m.count-first>14750)break
+  }
+}

@@ -116,13 +116,16 @@ export class OceanGPU{
       const mesh=scene[k]; if(!mesh.count)return;
       const b=this.sync(mesh);
       pass.setVertexBuffer(0,b.vertex);
-      if(b.index){pass.setIndexBuffer(b.index,'uint32');pass.drawIndexed(mesh.indices.length)}else pass.draw(mesh.count);
+      if(b.index){pass.setIndexBuffer(b.index,'uint32');pass.drawIndexed(mesh.elements??mesh.indices.length)}else pass.draw(mesh.count);
     };
     const depth=(tx,store)=>({view:tx.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:store});
-    if([0,1,2].some(i=>this.revisions[i]!==scene[i].rev)){
+    const extended=scene.length>6
+    const casters=extended?[0,1,2,6,8]:[0,1,2]
+    if(this.outer!==scene[6]||casters.some(i=>this.revisions[i]!==scene[i].rev)){
+      this.outer=scene[6]
       const pass=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:depth(this.shadow,'store')});
       pass.setPipeline(this.depthPass);pass.setBindGroup(0,this.group0);
-      for(let k=0;k<3;k++){render(pass,k);this.revisions[k]=scene[k].rev}
+      for(const k of casters){render(pass,k);this.revisions[k]=scene[k].rev}
       pass.end();
     }
     const night=params[31];
@@ -130,7 +133,9 @@ export class OceanGPU{
       clearValue:[.725-.55*night,.651-.53*night,.557-.38*night,1],loadOp:'clear',storeOp:'discard'}],depthStencilAttachment:depth(this.depth,'discard')});
     pass.setPipeline(this.solid);pass.setBindGroup(0,this.group0);pass.setBindGroup(1,this.group1);
     for(let k=0;k<4;k++)render(pass,k);
+    if(extended){render(pass,6);render(pass,8)}
     pass.setPipeline(this.sea);render(pass,4);
+    if(extended)render(pass,7);
     if(scene[5].count){pass.setPipeline(this.marker);render(pass,5)}
     pass.end();
     d.queue.submit([enc.finish()]);

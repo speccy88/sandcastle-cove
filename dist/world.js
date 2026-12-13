@@ -1,3 +1,4 @@
+import {Coast,sandColors} from './coast.js'
 import { Ocean } from './hydro.js'
 import { nature,fish } from './nature.js'
 import { model,wall,bridge } from './models.js'
@@ -94,7 +95,15 @@ export class Camera{
       p[i]=v[0]*k;p[i+1]=v[1]*k;p[i+2]=v[2]*k;p[i+3]=shift-dot(v,center)*k
     }
     const [r,u,v]=this.axes
-    row(0,r,2*this.scale/this.w,0,this.target);row(4,u,2*this.scale/this.h,1-2*this.offset/this.h,this.target);row(8,v,-1/100,.5)
+    // Project both screen axes down to the seabed. Include relief so the
+    // near side of a raised bank and the far side of the sea always fit.
+    const horiz=.5*this.w/this.scale
+    const fore=max(this.offset/this.scale+4.05*u[1],(this.h-this.offset)/this.scale+1.35*u[1])/v[1]
+    const reach=max(abs(this.x)+abs(r[0])*horiz+abs(r[2])*fore,
+                    abs(this.z)+abs(r[2])*horiz+abs(r[0])*fore)+.5
+    world.extend(reach)
+    row(0,r,2*this.scale/this.w,0,this.target);row(4,u,2*this.scale/this.h,1-2*this.offset/this.h,this.target)
+    row(8,v,-.5/max(50,fore+10),.5,this.target)
     const [lx,ly,lz]=unit(-1.905,.90)
     row(12,lx,1/31,0);row(16,ly,1/31,0);row(20,lz,-1/90,.5)
     row(24,lz,1,world.time);row(28,v,1,night)
@@ -150,7 +159,13 @@ export class World{
     this.surface=(x,z)=>sample(this.h,x,z)+sample(this.ocean.depth,x,z)
     this.generate(config)
   }
+  extend(extent){
+    if(extent<=EXT){this.scene.length=6;return}
+    this.coast??=new Coast(Mesh,this.config,elevation)
+    this.coast.prepare(this.scene,this.ocean,extent)
+  }
   generate(config){
+    this.coast=null;this.scene.length=6
     this.config={...config}
     const {layout,seed,starter}=config
     this.objects=[];this.time=0;this.particles=[]
@@ -205,6 +220,7 @@ export class World{
   snapshot(){return {config:{...this.config},h:this.h.slice(),objects:this.objects.map(o=>({...o}))}}
   restore(s){
     if(s.config.seed!==this.config.seed||s.config.layout!==this.config.layout)this.generate(s.config)
+    if(s.config.sand!==this.config.sand)this.coast=null
     this.config={...s.config};this.objects=s.objects.map(o=>({...o}));this.h.set(s.h)
     this.particles=[];this.rebuild(true);this.ocean.reset();this.dynamic()
   }
@@ -238,22 +254,11 @@ export class World{
         const k=idAt(x,z)
         return shade[k]>.019||abs(this.base[k]-h[k])>.16
       }})
-      // Layered edges of the sand table are visible at wide zoom.
-      for(let j=0;j<4;j++){
-        const edge=t=>j===0?[t,-24]:j===1?[24,t]:j===2?[-t,24]:[-24,-t]
-        for(let t=-24;t<24;t+=DX){
-          const [x,z]=edge(t),[x2,z2]=edge(t+DX)
-          const a=this.height(x,z),b=this.height(x2,z2)
-          m.quad([x,a,z],[x2,b,z2],[x2,-3.7,z2],[x,-3.7,z],'#d6a76e')
-          m.quad([x,-3.7,z],[x2,-3.7,z2],[x2,-4,z2],[x,-4,z],'#b48053')
-          if(a<0&&b<0)m.quad([x,0,z],[x2,0,z2],[x2,b,z2],[x,a,z],'#107b8c')
-        }
-      }
     }
   }
   ground(){
     const {h,scene,shade}=this,m=scene[0],v=m.data
-    const sand=[[1,.846,.597],[1,.918,.751],[.87,.625,.45],[.47,.45,.44]][this.config.sand]||[1,.846,.597]
+    const sand=sandColors[this.config.sand]||sandColors[0]
     for(let i=0;i<h.length;i++){
       const q=i*10,j=i%N
       const a=h[j?i-1:i]-h[j<N-1?i+1:i], b=h[i>=N?i-N:i]-h[i<h.length-N?i+N:i]
