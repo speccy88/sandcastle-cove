@@ -52,7 +52,8 @@ export class OceanGPU{
       const info=await m.getCompilationInfo();
       if(info.messages?.some(e=>e.type==='error')) throw Error(info.messages.map(e=>e.lineNum+' '+e.message).join('\n'));
     }
-    const uniform=d.createBuffer({size:256,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.frame=new Float32Array(68);
+    const uniform=d.createBuffer({size:this.frame.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.uniform=uniform;
     const atlas=d.createTexture({format:'rgba8unorm',size:[256,256],usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
     d.queue.writeTexture({texture:atlas},oceanAtlas(256),{bytesPerRow:1024},[256,256]);
@@ -73,9 +74,14 @@ export class OceanGPU{
       {binding:3,resource:d.createSampler({...filtering,addressModeU:'repeat',addressModeV:'repeat'})}
     ]});
     const buffers=[{arrayStride:40,attributes:[0,12,24,36].map((offset,shaderLocation)=>({shaderLocation,offset,format:offset===36?'float32':'float32x3'}))}];
+    const waterBuffers=[...buffers,{arrayStride:40,attributes:[
+      {offset:4,shaderLocation:4,format:'float32'},
+      {offset:12,shaderLocation:5,format:'float32x3'},
+      {offset:24,shaderLocation:6,format:'float32x3'}
+    ]}];
     const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'zero',dstFactor:'one'}};
     const layout=d.createPipelineLayout({bindGroupLayouts:[uniforms,materials]});
-    const build=(f)=>d.createRenderPipelineAsync({label:f,layout,vertex:{module:m,entryPoint:'main',buffers},
+    const build=(f)=>d.createRenderPipelineAsync({label:f,layout,vertex:{module:m,entryPoint:f==='sea'?'waves':'main',buffers:f==='sea'?waterBuffers:buffers},
       fragment:{module:m,entryPoint:f,targets:[{format,blend:f==='solid'?undefined:blend}]},
       depthStencil:{format:'depth24plus',depthWriteEnabled:f==='solid',depthCompare:f==='marker'?'always':'less-equal'},
       multisample:{count:4}});
@@ -83,12 +89,18 @@ export class OceanGPU{
       d.createRenderPipelineAsync({layout:d.createPipelineLayout({bindGroupLayouts:[uniforms]}),vertex:{module:m,entryPoint:'shadow',buffers},
         depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less',depthBias:1,depthBiasSlopeScale:1.18}})]);
   }
-  sync(mesh){
+  sync(mesh,tick){
     const d=this.device;
     let b=this.buffers.get(mesh);
     if(!b){b={rev:-1};this.buffers.set(mesh,b)}
     if(b.rev===mesh.rev)return b;
     b.rev=mesh.rev;
+    // Swap the water buffers. Reuse last tick's upload for interpolation.
+    if(tick!==undefined){
+      b.interpolate=b.count===mesh.count&&tick>b.tick&&tick-b.tick<.09;
+      b.count=mesh.count;b.tick=tick;
+      const prior=b.vertex;b.vertex=b.previous;b.previous=prior;
+    }
     const size=mesh.count*40;
     if(!b.vertex||b.vertex.size<size){
       b.vertex?.destroy();
@@ -101,7 +113,7 @@ export class OceanGPU{
     }
     return b;
   }
-  draw(scene,params){
+  draw(scene,params,interactive=false,alpha=1,tick=0){
     const d=this.device;
     const target=this.ctx.getCurrentTexture(),{width,height}=target;
     if(!this.color||width!==this.color.width||height!==this.color.height){
@@ -110,12 +122,17 @@ export class OceanGPU{
       this.color=d.createTexture({...opt,format:this.format});
       this.depth=d.createTexture({...opt,format:'depth24plus'});
     }
-    d.queue.writeBuffer(this.uniform,0,params);
+    const water=this.sync(scene[4],tick);
+    const outside=scene[7]&&this.sync(scene[7],tick);
+    this.frame.set(params);
+    this.frame[64]=water.interpolate&&(!outside||outside.interpolate)?alpha:1;
+    d.queue.writeBuffer(this.uniform,0,this.frame);
     const enc=d.createCommandEncoder();
     const render=(pass,k)=>{
       const mesh=scene[k]; if(!mesh.count)return;
       const b=this.sync(mesh);
       pass.setVertexBuffer(0,b.vertex);
+      if(k===4||k===7)pass.setVertexBuffer(1,b.interpolate?b.previous:b.vertex);
       if(b.index){pass.setIndexBuffer(b.index,'uint32');pass.drawIndexed(mesh.elements??mesh.indices.length)}else pass.draw(mesh.count);
     };
     const depth=(tx,store)=>({view:tx.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:store});

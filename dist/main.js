@@ -75,7 +75,8 @@ function toggleDay(){
 }
 function wave(){
   if(paused)togglePause(false)
-  world.ocean.surge();sound.play('wave')
+  if(!world.ocean.surge())return
+  sound.play('wave')
   notify('A large wave is approaching.',3000)
 }
 function select(id,hint=true){
@@ -137,7 +138,7 @@ function settings(){
   $('#how').onclick=help
 }
 function help(){
-  popup('How to play','<p><b>Shape the beach.</b> Drag Dig from the water into the sand to fill a channel. Use Raise to build up the bank and Smooth to level it. Select a tool twice to change its size.</p><p><b>Build a castle.</b> Tap to place towers. Drag to connect them with walls. Tap Gate again to rotate it. Select Decor for bridges, torches, and other objects.</p><p><b>Try the tides.</b> Launch boats on water. The wave button sends a surge across the beach. Walls and towers hold water back. Water flows through gates.</p><p><b>Explore.</b> Tap a shell or starfish to collect it. The counter shows your goals. Tap the beach name to generate another layout.</p><p><b>Move the camera.</b> Pinch, twist or drag with two fingers. With a mouse, scroll to zoom, right-drag to rotate and middle-drag to pan. Use Q and E to rotate and R to turn an object before placing it.</p><button class="primary" id="back">Back to settings</button>')
+  popup('How to play','<p><b>Shape the beach.</b> Drag Dig from the water into the sand to fill a channel. Use Raise to build up the bank and Smooth to level it. Select a tool twice to change its size.</p><p><b>Build a castle.</b> Tap to place towers. Drag to connect them with walls. Tap Gate again to rotate it. Select Decor for bridges, torches, and other objects.</p><p><b>Try the waves.</b> Launch a boat on water, then tap the wave button to send a crest toward shore. The current pushes the boat forward and pulls it back as the water recedes. Walls and towers hold water back. Water flows through gates.</p><p><b>Explore.</b> Tap a shell or starfish to collect it. The counter shows your goals. Tap the beach name to generate another layout.</p><p><b>Move the camera.</b> Pinch, twist or drag with two fingers. With a mouse, scroll to zoom, right-drag to rotate and middle-drag to pan. Use Q and E to rotate and R to turn an object before placing it.</p><button class="primary" id="back">Back to settings</button>')
   $('#back').onclick=settings
 }
 function zoom(f,px=innerWidth/2,py=innerHeight*.468){
@@ -441,11 +442,14 @@ function frame(now){
         for(let i=0;i<world.h.length;i+=2)if(world.base[i]>.38&&world.h[i]<-.12&&world.ocean.depth[i]>.16){award('channel');break}
       }
     }
-    if(changed)world.dynamic()
+    if(changed){
+      world.dynamic(webgpu?sim*24:1)
+      sound.surf(world.ocean.breaking)
+    }else if(webgpu)world.hulls(sim*24)
     resolution(fast);cursor()
     const params=camera.uniforms(world,night?1:0)
     params[27]+=sim
-    renderer.draw(world.scene,params,fast)
+    renderer.draw(world.scene,params,fast,sim*24,world.ocean.time)
     dirty=false;lastDraw=now
     if(!$('#loading').hidden){$('#loading').hidden=true;$('#hud').hidden=false}
   }

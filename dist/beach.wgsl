@@ -2,7 +2,8 @@ struct Globals {
   axisX: vec4f, axisY: vec4f, axisZ: vec4f,
   lightX: vec4f, lightY: vec4f, lightZ: vec4f,
   sun: vec4f, eye: vec4f,
-  fires: array<vec4f,8>
+  fires: array<vec4f,8>,
+  motion: vec4f
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var shadowMap: texture_depth_2d;
@@ -29,7 +30,7 @@ fn lightSpace(p: vec4f)->vec4f {
 @vertex fn shadow(v:Vertex)->@builtin(position) vec4f {
   return lightSpace(vec4f(v.p,1.));
 }
-@vertex fn main(v:Vertex)->Surface {
+fn project(v:Vertex)->Surface {
   var p = v.p;
   let t = g.sun.w;
   if(v.kind>0. && v.kind<=1.) {
@@ -59,6 +60,16 @@ fn lightSpace(p: vec4f)->vec4f {
     }
   }
   return o;
+}
+@vertex fn main(v:Vertex)->Surface {return project(v);}
+@vertex fn waves(v:Vertex,@location(4) y:f32,@location(5) n:vec3f,@location(6) c:vec3f)->Surface {
+  // The solver runs at a fixed timestep. Interpolate the two most recent
+  // solutions at display refresh rate, including the foam and waterline.
+  var surface=v;
+  surface.p.y=mix(y,v.p.y,g.motion.x);
+  surface.n=mix(n,v.n,g.motion.x);
+  surface.tint=mix(c,v.tint,g.motion.x);
+  return project(surface);
 }
 fn shadows(p:vec3f,n:vec3f)->f32 {
   let sc=lightSpace(vec4f(p+n*.018,1.));
@@ -117,7 +128,12 @@ fn grain(p:vec2f)->f32 {
 }
 @fragment fn sea(i:Surface)->@location(0) vec4f {
   let depth=i.c.x;
-  if(depth<.002) {discard;}
+  let damp=i.n.y;
+  let wetSand=mix(vec3f(.29,.155,.063),vec3f(.035,.041,.075),g.eye.w);
+  if(depth<.002) {
+    if(damp<.005) {discard;}
+    return vec4f(wetSand,.245*damp);
+  }
   let t=g.sun.w;
   let uv=i.p.xz;
   let tide=noise(uv*.072+vec2f(.011,.008)*t);
@@ -126,23 +142,38 @@ fn grain(p:vec2f)->f32 {
   let b=noise(u.yx*vec2f(.24,.13)-vec2f(.008,.016)*t+.052*a.gb);
   let chop=noise(u*vec2f(.59,1.13)+vec2f(.026,.062)*t);
   let w=(a.gb+b.bg+.41*chop.gb-1.205);
-  let light=shadows(i.p,vec3f(0.,1.,0.));
+  let n=normalize(vec3f(i.n.x,1.,i.n.z));
+  let light=shadows(i.p,n);
   let base=mix(vec3f(.188,.867,.784),vec3f(.012,.635,.708),smoothstep(0.,1.48,depth));
   var c=mix(base,vec3f(.018,.303,.516),smoothstep(1.08,3.62,depth));
   let ripples=.060*w.x+.048*w.y+.069*(tide.b-.5);
   let lattice=min(a.r,b.r)*.136+(a.r+b.r)*.037;
   c+=vec3f(.80,1.,1.)*(ripples+lattice);
   let lines=smoothstep(.70,.955,chop.g)*smoothstep(.55,.91,a.b*.45+b.g*.55);
-  let glints=pow(clamp((w.y*.72+w.x*.22+.38),0.,1.),14.);
+  // Transmitted light brightens the steep, shoreward face. The back
+  // reflects deeper water, making the passing ridge legible from above.
+  let face=clamp(dot(n.xz,g.sun.xz)*2.,-.54,.56);
+  let lip=i.c.z;
+  let swell=clamp(i.p.y,-.28,.65);
+  let grazing=pow(1.-clamp(dot(n,g.eye.xyz),0.,1.),3.);
+  c+=vec3f(.108,.32,.29)*face+vec3f(.053,.15,.128)*swell;
+  c=mix(c,vec3f(.65,.90,.965),.42*grazing);
+  let glints=pow(clamp(w.y*.72+w.x*.22+.38+.24*face+.095*lip,0.,1.),14.);
   let glitter=(lines*1.55+glints*.70)*light;
   let edge=1.-smoothstep(.015,.158,depth+.11*(a.g-.5)+.056*(chop.r-.5));
-  let crest=smoothstep(.42,.72,i.c.y*.78+.21*a.b+.18*chop.g);
-  let foam=clamp((edge*.93+crest*.72)*(.50+.47*chop.b+.36*a.r),0.,1.);
+  // Small bubbles and broken streaks travel shoreward, leaving a
+  // softer lace pattern behind them as the surface foam dissipates.
+  let froth=noise(u*vec2f(.83,.58)+vec2f(1.02,.097)*t+.083*chop.gb);
+  let aeration=lip*.76+i.c.y*.73;
+  let bubbles=smoothstep(.35,.78,froth.g*.55+chop.b*.32+froth.a*.30+.33*froth.r);
+  let white=smoothstep(.27,.82,aeration+.65*(a.g-.5)+.66*(froth.b-.5));
+  let foam=clamp(edge*(.35+.43*chop.b+.27*a.r)+white*(.14+.79*bubbles)+i.c.y*.16,0.,1.);
   c=c*(.66+.34*light)+vec3f(glitter);
   c=mix(c,vec3f(.94,1.,.966)*(.76+.24*light),foam);
   c=mix(c,c*vec3f(.16,.30,.47)+vec3f(.021,.016,.060)+vec3f(.38,.58,.69)*glitter+i.glow*.59,g.eye.w);
-  let alpha=clamp(.20+.55*smoothstep(.06,2.8,depth)+.15*min(depth,1.)+.59*foam+glitter,.15,.98);
-  return vec4f(c,alpha);
+  let alpha=clamp(.20+.55*smoothstep(.06,2.8,depth)+.15*min(depth,1.)+.59*foam+.30*abs(face)+.18*lip+glitter,.15,.98);
+  let cover=smoothstep(.002,.021,depth);
+  return vec4f(mix(wetSand,c,cover),mix(.245*damp,alpha,cover));
 }
 @fragment fn marker(i:Surface)->@location(0) vec4f {
   return vec4f(i.c,select(.66,.99,i.mat<5.5));

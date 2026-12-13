@@ -127,7 +127,13 @@ function transform(renderer,mesh,p,kind) {
     o[i]=x*dx+y*dy+z*dz+xx;
     o[i+1]=x*ex+y*ey+z*ez+yy;
     o[i+2]=x*p[8]+y*p[9]+z*p[10]+p[11];
-    if(water||cursor)continue;
+    if(water){
+      const nx=v[i+3],nz=v[i+5];
+      const face=max(-.54,min(.56,2*(nx*p[24]+nz*p[26])/sqrt(1+nx*nx+nz*nz)));
+      o[i+3]=(79*face+36*max(-.28,min(.65,y)))*(.32+.68*(1-night));
+      continue;
+    }
+    if(cursor)continue;
     const nx=v[i+3], ny=v[i+4], nz=v[i+5], mat=v[i+9];
     const sign=gr||nx*p[28]+ny*p[29]+nz*p[30]>=0?1:-1;
     const direct=max(0,(nx*p[24]+ny*p[25]+nz*p[26])*sign);
@@ -254,7 +260,7 @@ function water(r,mesh,p){
   for(let k=0;k<n;k+=3){
     const a=(ind?ind[k]:k)*10,b=(ind?ind[k+1]:k+1)*10,c=(ind?ind[k+2]:k+2)*10;
     const A=v[a+6],B=v[b+6],C=v[c+6];
-    if(max(A,B,C)<.001)continue;
+    if(max(A,B,C)<.001&&max(v[a+4],v[b+4],v[c+4])<.005)continue;
     const ax=o[a],ay=o[a+1],bx=o[b],by=o[b+1],cx=o[c],cy=o[c+1];
     const top=max(0,ceil(min(ay,by,cy))),bottom=min(H-1,floor(max(ay,by,cy)));
     if(top>bottom)continue;
@@ -264,7 +270,9 @@ function water(r,mesh,p){
     if(abs(det)<1e-8) continue;
     const u=(cy-ay)/det, w=(ay-by)/det, s=(ax-cx)/det, q=(bx-ax)/det;
     const da=o[a+2],db=o[b+2]-da,dc=o[c+2]-da;
-    const fa=v[a+7],fb=v[b+7]-fa,fc=v[c+7]-fa;
+    const fa=v[a+7]+.9*v[a+8],fb=v[b+7]+.9*v[b+8]-fa,fc=v[c+7]+.9*v[c+8]-fa;
+    const sa=o[a+3],sb=o[b+3]-sa,sc=o[c+3]-sa;
+    const wa=v[a+4],wb=v[b+4]-wa,wc=v[c+4]-wa;
     const startB=(left-ax)*u,startC=(left-ax)*w;
     const surfB=B-A,surfC=C-A;
     for(let y=top;y<=bottom;y++) {
@@ -275,7 +283,14 @@ function water(r,mesh,p){
         const d=da+db*eb+dc*ec;
         if(d>=depth[j]-1e-7) continue;
         const h=A+surfB*eb+surfC*ec;
-        if(h<.001)continue;
+        if(h<.002){
+          const damp=.245*(wa+wb*eb+wc*ec);
+          if(damp>.001){
+            const c=color[j],R=c&255,G=(c>>8)&255,B=(c>>16)&255;
+            color[j]=pack(R+(9+65*day-R)*damp,G+(10+30*day-G)*damp,B+(18-B)*damp)
+          }
+          continue;
+        }
         depth[j]=d;
         const index=min(511,h*100+.5)<<3;
         const l=tile[((U+s1)&255)+(((V+t1)&255)<<8)];
@@ -291,13 +306,21 @@ function water(r,mesh,p){
         let R=(c&255)*pal[index]+pal[index+3]+shimmer*.77;
         let G=((c>>8)&255)*pal[index+1]+pal[index+4]+shimmer;
         let B=((c>>16)&255)*pal[index+2]+pal[index+5]+shimmer;
+        const face=sa+sb*eb+sc*ec;
+        R+=.35*face;G+=face;B+=.89*face;
         if(h<.26||fa>.03||fb>.03||fc>.03){
           const foam=fa+fb*eb+fc*ec;
           const wash=max(0, 1-abs(h-.042-.0002*n)*18);
-          const foamMix=min(1,max(0, wash*1.4+foam*(.48+n*.0024+caustic*.0018)));
+          const bubble=tile[((U*2+s0+t*79)&255)+(((V*1.7+t0+t*8)&255)<<8)];
+          const texture=.19+n*.0022+caustic*.0012+(bubble&255)*.0019+((bubble>>16)&255)*.0016;
+          const foamMix=min(1,max(0, wash*.83+foam*texture*.91));
           R+=(foamR-R)*foamMix;
           G+=(foamG-G)*foamMix;
           B+=(foamB-B)*foamMix;
+        }
+        if(h<.021){
+          const f=(h-.002)/.019;
+          R=(c&255)*(1-f)+R*f;G=((c>>8)&255)*(1-f)+G*f;B=((c>>16)&255)*(1-f)+B*f;
         }
         color[j]=pack(R,G,B);
       }

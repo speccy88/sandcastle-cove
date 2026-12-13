@@ -3,14 +3,33 @@
 // Only gradients above the shared sill accelerate the water. This keeps
 // still water level over sloped ground and leaves isolated pits dry.
 const { min, max, abs, sin, cos, exp } = Math
-const T = 1/24, ANG = 2*Math.PI/6.45
+const T = 1/24, SPEED = 3.28, ANG = 2*Math.PI/5.65
+const clamp01 = x=>min(1,max(0,x))
+const ease = x=>x*x*(3-2*x)
 
 // Spatial coefficients for both the incoming waves and the distant sea.
 export function wavePhase(x,z,out,i=0){
-  const phase=ANG*(.963*x+.269*z)/3.76
-  const other=2*ANG*(.852*x-.524*z)/3.76
+  const phase=ANG*(.99*x+.14*z+.55*sin(.33*z)+.23*cos(.71*z))/SPEED
+  const other=1.57*ANG*(.838*x-.546*z)/SPEED
   out[i]=cos(phase);out[i+1]=sin(phase)
   out[i+2]=cos(other);out[i+3]=sin(other)
+}
+
+// Short, peaked crests separated by long troughs. Subtract the mean
+// of each harmonic group so a wave train doesn't raise the tide.
+export function profile(s){
+  const p=.5+.5*s,p2=p*p,p4=p2*p2,p8=p4*p4
+  return .1*s+.40*(p2*p-.3125)+.85*(p8*p8-.13994993)
+}
+
+export function incidentLip(s,c,amp){
+  return clamp01((s-.895)*11)*clamp01((c+.03)*6.4)*clamp01(amp*3.2)
+}
+
+// Spatial derivative of the incident profile, before changing direction.
+export function incidentSlope(s,c){
+  const p=.5+.5*s,p2=p*p,p4=p2*p2,p8=p4*p4
+  return c*(.1+.6*p2+6.8*p8*p4*p2*p)*ANG/SPEED
 }
 
 function edge(a, b, sill, q, gravity, damp, shallow, limit) {
@@ -41,34 +60,23 @@ export class Ocean {
     this._surf = make()
     this._sill = make()
     this._queue = new Int32Array(N*N)
-    // Open boundaries. A narrow sponge layer absorbs reflections and
-    // drives a traveling wave from the right with a small cross swell.
-    const seats=N*N-max(0,N-2*Math.ceil(2.25/dx))**2
-    // The rate of change in the absorbing layer includes the prescribed
-    // tide. Do not turn that external forcing into a square line of foam.
-    this._breaking = make()
-    this._rim = new Int32Array(seats)
-    this._gain = new Float32Array(seats)
-    this._cos = new Float32Array(seats)
-    this._sin = new Float32Array(seats)
-    this._c2 = new Float32Array(seats)
-    this._s2 = new Float32Array(seats)
-    const coeff=new Float32Array(4)
+    this._foamNext=make()
+    this.crest=make()
+    // Match the incident surface AND its horizontal flux in an open
+    // boundary layer. Precompute phases for the initial offshore swell.
+    this._phase=new Float32Array(4*N*N)
+    this._gain=make()
+    this._rim=new Int32Array(N*N)
+    this._packet=make()
     this.swell=new Float32Array(4)
-    let n = 0
+    let n=0
     const c=(N-1)*.5
-    for (let j=0; j<N; ++j) for (let i=0; i<N; ++i) {
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){
       const k=j*N+i
+      wavePhase((i-c)*dx,(j-c)*dx,this._phase,4*k)
       const distance=min(i,j,N-1-i,N-1-j)*dx
-      const weight=min(1,max(0,(distance-1.25)/3.25))
-      this._breaking[k]=weight*weight*(3-2*weight)
-      const f=1-distance/2.25
-      if (f <= 0) continue
-      const x=(i-c)*dx, z=(j-c)*dx
-      wavePhase(x,z,coeff)
-      this._gain[n]=f*f
-      this._cos[n]=coeff[0];this._sin[n]=coeff[1]
-      this._c2[n]=coeff[2];this._s2[n]=coeff[3]
+      if(distance>=3)continue
+      this._gain[k]=ease(1-distance/3)
       this._rim[n++]=k
     }
     this._count=n
@@ -77,12 +85,13 @@ export class Ocean {
 
   reset() {
     this.swell.fill(0)
-    this.level=0
+    this.amplitude=0
     this.time=0
     this._surge=-100
+    this.breaking=0
     this._dt=T
     const {h,N,barrier,depth,wet,foam,vx,vz,_qx,_qz,_queue}=this
-    for (const a of [depth,wet,foam,vx,vz,_qx,_qz]) a.fill(0)
+    for (const a of [depth,wet,foam,vx,vz,_qx,_qz,this.crest,this._foamNext]) a.fill(0)
     let head=0, tail=0
     // Flood from open sea only. Negative terrain in a sealed basin is dry.
     function fill(i) {
@@ -104,7 +113,64 @@ export class Ocean {
     }
   }
 
-  surge() { this._surge=this.time }
+  surge() {
+    if(this.time-this._surge<1.25-1e-6)return false
+    this._surge=this.time
+    return true
+  }
+
+  // Build one shoreward packet off the beach over several steps. Its
+  // positive pulse is paired with drawdown and a gentler return flow.
+  // After launch the same solver handles refraction, run-up and walls.
+  _launch(age,dt){
+    const {N,dx,h,depth,barrier,_qx:qx,_qz:qz,_packet:p}=this
+    const c=(N-1)*.5, fraction=ease(min(1,age/.46))-ease(max(0,(age-dt)/.46))
+    const k=SPEED*dt/dx
+    const left=max(1,Math.floor(c+5/dx)),right=min(N-1,Math.ceil(c+22/dx))
+    for(let j=1;j<N-1;j++){
+      const z=(j-c)*dx
+      const offset=.16*z+.47*sin(.42*z)+.18*sin(.88*z)
+      const slope=.16+.1974*cos(.42*z)+.1584*cos(.88*z)
+      const center=16.6-offset-SPEED*age*Math.sqrt(1+slope*slope)
+      const envelope=fraction*ease(clamp01((20-abs(z))/6))*(1+.085*sin(.53*z)+.042*cos(1.35*z))
+      if(envelope<=0)continue
+      const q=-k/Math.sqrt(1+slope*slope)
+      for(let i=left;i<right;i++){
+        const a=j*N+i,r=(i-c)*dx-center
+        const mask=depth[a]>.05&&barrier[a]<-1?ease(clamp01((-h[a]-.21)/1.1)):0
+        const lobe=r*(r<0?1.19:.68)
+        const eta=mask*envelope*(1.19*exp(-lobe*lobe)-.17*exp(-.56*(r+1.7)**2)-.24*exp(-.29*(r-3.28)**2))
+        p[a]=max(-.2*depth[a],eta)
+        depth[a]+=p[a]
+        qx[a-1]+=q*.5*(p[a-1]+p[a])
+        qz[a-N]+=q*slope*.5*(p[a-N]+p[a])
+      }
+    }
+  }
+
+  _boundary(waves,t,dt,initial){
+    const {N,h,dx,depth:d,barrier,_qx:qx,_qz:qz,_phase:P,_gain,_rim,swell}=this
+    const a=t*ANG-3.32, b=1.57*t*ANG+.94
+    const scale=waves===2?.50:waves===1?.30:0
+    this.amplitude=scale
+    swell[0]=sin(a);swell[1]=cos(a);swell[2]=sin(b);swell[3]=cos(b)
+    const count=initial?N*N:this._count,k=-SPEED*dt/dx
+    for(let m=0;m<count;m++){
+      const i=initial?m:_rim[m],j=4*i
+      const x=i%N
+      const w=initial?ease(clamp01(((x-(N-1)*.5)*dx-9)/4)):_gain[i]*min(1,dt/T)
+      if(!w||h[i]>=0||barrier[i]>-.25||!d[i]&&!this.wet[i])continue
+      const phase=swell[0]*P[j]+swell[1]*P[j+1]
+      const primary=scale*profile(phase)
+      const cross=.20*scale*(swell[2]*P[j+2]+swell[3]*P[j+3])
+      const shoal=clamp01(-h[i]/.85)
+      d[i]+=(max(0,(primary+cross)*shoal-h[i])-d[i])*w
+      const lip=incidentLip(phase,swell[1]*P[j]-swell[0]*P[j+1],scale)*shoal
+      this.crest[i]+=(lip-this.crest[i])*w
+      if(x<N-1)qx[i]+=(k*shoal*(.99*primary+.838*cross)-qx[i])*w
+      if(i<N*(N-1))qz[i]+=(k*shoal*(.14*primary-.546*cross)-qz[i])*w
+    }
+  }
 
   // A displacement impulse is applied to edge momentum, not water volume.
   splash(x,z,radius=.85,strength=1) {
@@ -137,22 +203,10 @@ export class Ocean {
     const drag=exp(-.072*dt)*dt/this._dt
     const friction=.008*ratio*dt/this._dt
     this._dt=dt
-    const gravity=10.8*(dt/dx)**2, limit=min(.396,14.25*(dt/dx)**2)
-    const storm=t-this._surge
-    const pulse=storm<7 ? .78*sin(Math.PI*storm/7)**2 : 0
-    const a=t*ANG
-    this.level=pulse+.042*waves*sin(a-.5)
-    const scale=waves*(.065+.039*waves)
-    const s1=sin(a)*scale,c1=cos(a)*scale
-    const s2=sin(2*a+.9)*scale*.33,c2=cos(2*a+.9)*scale*.33
-    this.swell[0]=s1;this.swell[1]=c1;this.swell[2]=s2;this.swell[3]=c2
-    const { _count,_cos,_sin,_c2,_s2,_rim,_gain }=this
-    for (let p=0;p<_count;++p) {
-      const i=_rim[p]
-      const sea=this.level+s1*_cos[p]+c1*_sin[p]+s2*_c2[p]+c2*_s2[p]
-      const target=sea>barrier[i] ? max(0,sea-h[i]) : 0
-      d[i]+=(target-d[i])*_gain[p]*.54*ratio
-    }
+    const gravity=9.8*(dt/dx)**2, limit=min(.396,(SPEED*dt/dx)**2)
+    const age=t-this._surge
+    if(t===dt&&waves)this._boundary(waves,0,dt,true)
+    if(age<.46+dt)this._launch(age,dt)
     for(let i=0;i<n;++i) {
       y[i]=h[i]+d[i]
       bed[i]=max(h[i],barrier[i])
@@ -165,7 +219,9 @@ export class Ocean {
         if (i<n-N) qz[i]=edge(a,y[i+N],max(b,bed[i+N]),qz[i],gravity,drag,friction,limit)
       }
     }
-    const inv=.5*dx/dt, fade=exp(-dt*1.95)
+    const inv=.5*dx/dt, fade=exp(-dt*2.05)
+    const {crest,_foamNext:next,_gain}=this
+    let impact=0
     for(let i=0;i<n;++i) {
       // The last column has zero outgoing flux, so qx[i-1] is also
       // correct for the first column of every row after the first.
@@ -176,8 +232,8 @@ export class Ocean {
       if (water<.15 && h[i]>.025) water=max(0,water-min(.021,.005+.028*h[i])*dt)
       d[i]=water
       if(water<.0002) {
-        wet[i]=max(0,wet[i]-dt*.109)
-        foam[i]=max(0,foam[i]-dt*2.6)
+        wet[i]=max(0,wet[i]-dt*.17)
+        next[i]=crest[i]=0
         vx[i]=vz[i]=0
         continue
       }
@@ -186,15 +242,31 @@ export class Ocean {
       const ux=(l+qx[i])*invH, uz=(u+qz[i])*invH
       vx[i]=ux
       vz[i]=uz
-      // Whitewater forms at the moving swash line, breaking fronts and
-      // turbulent drops. Decay is independent of render frame rate.
-      const speed=abs(ux)+abs(uz)
-      const shore=max(0,1-water*7.5)*min(.94,.08+speed*.91+abs(diff)*28)
-      // Strong currents break near the beach. In deep water the same
-      // front passes as swell, while object splashes remain visible.
-      const breaker=min(1,max(0,(1.95-water)*1.16))
-      const broken=max(0,abs(diff)*6.8+speed*.34-.46)*breaker*this._breaking[i]
-      foam[i]=min(1,max(foam[i]*fade,shore,broken))
+      // A breaking lip appears on the rising face. Fast flow in shoals
+      // leaves an aerated wake, transported downstream with the current.
+      const speed=Math.sqrt(ux*ux+uz*uz)
+      const rising=max(0,diff/dt)
+      const shore=clamp01(1-water*7)*min(.71,.08+speed*.72+abs(diff)*15)
+      // Concentrate the white lip on convex, advancing peaks. A raised
+      // pool at rest and the receding face should not turn white.
+      const curvature=i>N&&i<n-N-1?(4*y[i]-y[i-1]-y[i+1]-y[i-N]-y[i+N])/(dx*dx):0
+      const elevation=water+h[i]
+      const face=clamp01(6.8*(elevation-.032))*clamp01(.25+3.8*curvature)*
+        clamp01(2.4*rising+.48*speed)*clamp01(1+2*diff/dt)
+      const shallow=clamp01(1.32-water)*clamp01(.88*speed-.45)
+      crest[i]=face*clamp01(water*7)*(1-_gain[i])
+      if(h[i]>-1.15&&water>.06)impact+=crest[i]*speed*speed
+      let trail=foam[i]
+      if(speed>.075&&i>=N&&i<n-N&&i%N!==0&&i%N!==N-1){
+        const ax=min(1,abs(ux)*dt/dx),az=min(1,abs(uz)*dt/dx)
+        const x=ux>0?i-1:i+1,r=uz>0?-N:N
+        trail=(1-az)*(trail*(1-ax)+foam[x]*ax)+az*(foam[i+r]*(1-ax)+foam[x+r]*ax)
+      }
+      next[i]=max(trail*fade,shore,(.47*face+.37*shallow)*(1-_gain[i]))
     }
+    this.breaking=min(1,impact*dx*dx*.079)
+    this._foamNext=foam
+    this.foam=next
+    this._boundary(waves,t,dt,false)
   }
 }

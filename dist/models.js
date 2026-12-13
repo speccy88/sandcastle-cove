@@ -12,9 +12,17 @@ const cross = (a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0
 const unit = a=>mul(a,1/(hypot(...a)||1));
 
 // The optional slope follows the long axis of bridges and walls.
-function local(m,x,y,z,yaw,scale=1,slope=0){
+function local(m,x,y,z,yaw,scale=1,slope=0,gx=0,gz=0){
   const c=cos(yaw)*scale, s=sin(yaw)*scale;
-  const p=([i,j,k,weight])=>[x+i*c+k*s,y+scale*(j+i*slope),z+k*c-i*s,weight];
+  let p=([i,j,k,weight])=>[x+i*c+k*s,y+scale*(j+i*slope),z+k*c-i*s,weight];
+  if(gx||gz){
+    // Rotate the whole boat from vertical to the water normal as a rigid body.
+    const ny=1/hypot(gx,1,gz),nx=-gx*ny,nz=-gz*ny;
+    p=([i,j,k,weight])=>{
+      const a=i*c+k*s,b=k*c-i*s,d=nx*a+nz*b,t=j*scale-d/(1+ny);
+      return [x+a+nx*t,y+ny*j*scale-d,z+b+nz*t,weight];
+    };
+  }
   return {
     tri(a,b,d,col,flutter=0){m.tri(p(a),p(b),p(d),col,flutter)},
     quad(a,b,d,e,col,flutter=0){m.quad(p(a),p(b),p(d),p(e),col,flutter)}
@@ -382,6 +390,6 @@ function shell(m){
 }
 
 const build={tower, arch, decor:umbrella, boat, torch, chest, crab, star, shell};
-export function model(m,kind,x,y,z,yaw=0,scale=1,time=0){
-  build[kind]?.(local(m,x,y,z,yaw,scale),time);
+export function model(m,kind,x,y,z,yaw=0,scale=1,time=0,gx=0,gz=0){
+  build[kind]?.(local(m,x,y,z,yaw,scale,0,gx,gz),time);
 }

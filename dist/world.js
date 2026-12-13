@@ -61,9 +61,12 @@ export class Camera{
   resize(w,h){
     this.w=w;this.h=h
     const tall=clamp((h/w-1.14)*1.25,0,1)
-    this.scale=min(w/(23.7-7.6*tall),h/(17.8+(h<535?1.22:0)))*this.zoom
+    // In portrait put the incoming swell and starter boat above the island.
+    // Preserve the same world-space target and orbit controls.
+    this.viewYaw=this.yaw-(h>1.24*w?1.14:0)
+    this.scale=min(w/(23.7-2.1*tall),h/(17.8+(h<535?1.22:0)))*this.zoom
     this.viewPitch=clamp(this.pitch+tall*.249,.31,1.51)
-    this.axes=unit(this.yaw,this.viewPitch)
+    this.axes=unit(this.viewYaw,this.viewPitch)
     this.target=[this.x,.64,this.z]
     this.offset=h*.468
   }
@@ -74,7 +77,7 @@ export class Camera{
   }
   plane(px,py,y=.64){
     const a=(px-this.w*.5)/this.scale,b=((this.offset-py)/this.scale-(y-.64)*cos(this.viewPitch))/sin(this.viewPitch)
-    return [this.x+cos(this.yaw)*a-sin(this.yaw)*b,this.z-sin(this.yaw)*a-cos(this.yaw)*b]
+    return [this.x+cos(this.viewYaw)*a-sin(this.viewYaw)*b,this.z-sin(this.viewYaw)*a-cos(this.viewYaw)*b]
   }
   pick(px,py,w){
     const [bx,bz]=this.plane(px,py,0),v=this.axes[2],dx=v[0]/v[1],dz=v[2]/v[1]
@@ -155,6 +158,8 @@ export class World{
     this.h=new Float32Array(N*N)
     this.ocean=new Ocean(this.h,N,DX)
     this.shade=new Float32Array(N*N)
+    this.waterline=new Float32Array(N*N)
+    this.lastHull=new WeakMap()
     this.height=(x,z)=>sample(this.h,x,z)
     this.surface=(x,z)=>sample(this.h,x,z)+sample(this.ocean.depth,x,z)
     this.generate(config)
@@ -271,16 +276,77 @@ export class World{
     m.rev++
   }
   step(dt,waves){
+    for(const o of this.objects)if(o.kind==='boat'){
+      let prev=this.lastHull.get(o)
+      if(!prev){prev={};this.lastHull.set(o,prev)}
+      prev.x=o.x;prev.z=o.z;prev.y=this.surface(o.x,o.z)
+      prev.yaw=o.yaw;prev.gx=o.slopeX||0;prev.gz=o.slopeZ||0
+    }
     this.time+=dt;this.ocean.step(dt,waves)
+    this.breakers()
     for(const o of this.objects){
       if(o.kind!=='boat')continue
-      const i=idAt(o.x,o.z),sea=this.ocean
-      if(sea.depth[i]<.095)continue
-      o.yaw+=dt*(.115*sin(this.time*.5+o.z*.29)+.064)
-      let a=o.x+dt*(.145*sin(o.yaw)+.45*sea.vx[i]),b=o.z+dt*(.145*cos(o.yaw)+.45*sea.vz[i])
-      if(abs(a)>23||abs(b)>23||sea.depth[idAt(a+.65*sin(o.yaw),b+.65*cos(o.yaw))]<.16||sea.barrier[idAt(a,b)]>-.25){
-        o.yaw+=dt*2
-      }else{o.x=a;o.z=b}
+      const sea=this.ocean,{x,z,scale:r=1}=o
+      const depth=sample(sea.depth,x,z)
+      if(depth<.07){
+        o.vx=o.vz=0
+        o.slopeX=o.slopeZ=0
+        continue
+      }
+      // Drag couples the hull to the local current. A breaking crest
+      // catches the hull quickly, then it coasts and follows the backwash.
+      const crest=sample(sea.crest,x,z),f=1-Math.exp(-dt*(2.65+4*crest))
+      const drive=.55+.31*crest
+      const u=clamp(sample(sea.vx,x,z),-2.1,2.1),v=clamp(sample(sea.vz,x,z),-2.1,2.1)
+      o.vx=mix(o.vx||0,drive*u,f)
+      o.vz=mix(o.vz||0,drive*v,f)
+      o.yaw+=dt*(.115*sin(this.time*.5+z*.29)+.064)
+      const sx=sin(o.yaw),sz=cos(o.yaw)
+      const a=x+dt*(.145*sx+o.vx),b=z+dt*(.145*sz+o.vz)
+      const clear=(x,z,afloat)=>{
+        const k=idAt(x,z)
+        return sea.barrier[k]<-.25&&(afloat||sea.depth[k]>.075)
+      }
+      const bottom=this.height(x,z)
+      const safe=(a,b)=>{
+        if(abs(a)>=23||abs(b)>=23||!clear(a,b,false))return false
+        // If the falling water has grounded an end of the hull, the
+        // keel can still slide down the beach with the receding flow.
+        const outward=this.height(a,b)<bottom
+        return clear(a+.67*r*sx,b+.67*r*sz,outward)&&clear(a-.56*r*sx,b-.56*r*sz,outward)
+          &&clear(a+.32*r*sz,b-.32*r*sx,outward)&&clear(a-.32*r*sz,b+.32*r*sx,outward)
+      }
+      if(safe(a,b)){o.x=a;o.z=b}
+      else{
+        // Slide along an obstruction. Never drag the boat through a wall.
+        if(safe(x,b))o.z=b
+        else if(safe(a,z))o.x=a
+        o.vx*=.6;o.vz*=.6;o.yaw+=dt*.93*smooth(.07,.27,depth)
+      }
+      const span=.63*r
+      const slope=(dx,dz)=>{
+        const high=this.surface(o.x+dx,o.z+dz),low=this.surface(o.x-dx,o.z-dz)
+        return clamp((high-low)/(2*span),-.46,.46)
+      }
+      const tilt=1-Math.exp(-8.2*dt)
+      o.slopeX=mix(o.slopeX||0,slope(span,0),tilt)
+      o.slopeZ=mix(o.slopeZ||0,slope(0,span),tilt)
+    }
+  }
+  breakers(){
+    const s=this.ocean
+    if(s.breaking<.02)return
+    // Sparse droplets peel off the steepest advancing parts of a breaker.
+    // Rotate the samples each step to avoid a fixed lattice of spray.
+    for(let i=(s.time*24|0)*13%17;i<this.h.length&&this.particles.length<144;i+=17){
+      if(s.crest[i]<.47||this.h[i]<-1.55)continue
+      const u=s.vx[i],v=s.vz[i]
+      if(u*u+v*v<.62)continue
+      const x=(i%N)*DX-EXT,z=(i/N|0)*DX-EXT
+      const speed=1.15+Math.random()*.72
+      this.particles.push({x,z,y:this.h[i]+s.depth[i]+.04,
+        dx:u*speed+Math.random()*.45-.22,dz:v*speed+Math.random()*.45-.22,
+        dy:1.15+Math.random()*1.19,t:this.time,col:'#edffff',size:.016+.022*Math.random()})
     }
   }
   spray(x,z,col){
@@ -291,30 +357,43 @@ export class World{
     }
     if(this.particles.length>120)this.particles.splice(0,this.particles.length-120)
   }
-  dynamic(){
+  dynamic(alpha=1){
     const {scene,ocean:o,h,time:t}=this,wm=scene[4],v=wm.data
+    // A signed layer gives the waterline a continuous sub-cell position.
+    // Filter only the last few centimetres, leaving the solver untouched.
+    const line=this.waterline
+    for(let i=0;i<h.length;++i)line[i]=clamp(1.4*o.depth[i]-.032,-.032,.16)
     for(let i=0;i<h.length;i++){
       const j=i*10,d=o.depth[i]
-      let y=h[i]+(d>.002?d:-.032)
-      if(d<=.002&&i>N&&i<h.length-N-1&&i%N!==0&&i%N!==N-1){
-        if(o.depth[i-1]>.002)y=min(y,h[i-1]+o.depth[i-1])
-        if(o.depth[i+1]>.002)y=min(y,h[i+1]+o.depth[i+1])
-        if(o.depth[i-N]>.002)y=min(y,h[i-N]+o.depth[i-N])
-        if(o.depth[i+N]>.002)y=min(y,h[i+N]+o.depth[i+N])
-        if(o.depth[i-N-1]>.002)y=min(y,h[i-N-1]+o.depth[i-N-1])
-        if(o.depth[i+N+1]>.002)y=min(y,h[i+N+1]+o.depth[i+N+1])
+      let film=d
+      if(d<.14&&i>N&&i<h.length-N-1&&i%N!==0&&i%N!==N-1){
+        const near=line[i-1]+line[i+1]+line[i-N]+line[i+N]
+        const far=line[i-N-1]+line[i-N+1]+line[i+N-1]+line[i+N+1]
+        const avg=(4*line[i]+2*near+far)/16
+        film=mix(avg,d,smooth(.02,.14,d))
+        if(o.barrier[i]>h[i]&&d<.002)film=-.032
       }
-      v[j+1]=y
-      v[j+6]=d;v[j+7]=o.foam[i];v[j+8]=o.wet[i]
+      const y=h[i]+d
+      v[j+1]=h[i]+max(.002,film)
+      // Store sand moisture between the two components of the gradient.
+      v[j+4]=o.wet[i]
+      // Differentiate the free surface, excluding dry banks from the slope.
+      // The renderers normalize the interpolated vectors after projection.
+      if(d>.002){
+        const l=i%N&&o.depth[i-1]>.002?h[i-1]+o.depth[i-1]:y
+        const r=i%N<N-1&&o.depth[i+1]>.002?h[i+1]+o.depth[i+1]:y
+        const a=i>=N&&o.depth[i-N]>.002?h[i-N]+o.depth[i-N]:y
+        const b=i<h.length-N&&o.depth[i+N]>.002?h[i+N]+o.depth[i+N]:y
+        v[j+3]=(l-r)*2;v[j+5]=(a-b)*2
+      }else v[j+3]=v[j+5]=0
+      v[j+6]=film;v[j+7]=o.foam[i];v[j+8]=o.crest[i]
     }
     wm.rev++
     const m=scene[3];m.clear()
     fish(m,t,this.height)
     for(const o of this.objects){
       const {x,z,kind,yaw=0,scale=1}=o
-      if(kind==='boat'){
-        model(m,kind,x,this.surface(x,z)+.025*sin(3*t+x),z,yaw,scale,t)
-      }else if(kind==='crab'){
+      if(kind==='crab'){
         const a=x+.58*sin(t*.84+z),b=z+sin(t*.9)*.14
         model(m,kind,a,this.height(a,b),b,yaw+.18*cos(t*1.3),scale,t)
       }else if(kind==='torch'){
@@ -328,9 +407,25 @@ export class World{
     }
     this.particles=this.particles.filter(p=>t-p.t<.49)
     for(const p of this.particles){
-      const dt=t-p.t,r=.055*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-10*dt)
+      const dt=t-p.t,r=(p.size||.055)*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-(p.size?6.5:10)*dt)
       m.tri([x-r,y,z],[x+r,y,z+r],[x,y+r*2,z-r],p.col)
     }
+    this.hullStart=m.count
+    this.hulls(alpha)
+  }
+  hulls(alpha){
+    // Keep the hulls on the interpolated water between physics steps.
+    const m=this.scene[3]
+    m.count=this.hullStart
+    for(const o of this.objects)if(o.kind==='boat'){
+      const p=this.lastHull.get(o),f=p?alpha:1
+      const x=mix(p?.x??o.x,o.x,f),z=mix(p?.z??o.z,o.z,f)
+      const surface=this.surface(o.x,o.z),y=mix(p?.y??surface,surface,f)
+      const yaw=mix(p?.yaw??o.yaw,o.yaw,f)
+      const gx=mix(p?.gx||0,o.slopeX||0,f),gz=mix(p?.gz||0,o.slopeZ||0,f)
+      model(m,'boat',x,y+.016*sin(3*this.time+x),z,yaw,o.scale,this.time,gx,gz)
+    }
+    if(m.count>this.hullStart)m.rev++
   }
   sculpt(tool,x,z,r,power){
     const {h,ocean}=this

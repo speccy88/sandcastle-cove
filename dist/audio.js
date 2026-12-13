@@ -37,6 +37,7 @@ export class Sound {
     this._surf('lowpass', 230, .205, .055, .059, .83);
     this._surf('bandpass', 585, .089, .056, .129, .94);
     this._surf('bandpass', 2460, .023, .018, .138, 1.03);
+    this.wash=this._surf('bandpass', 1240, 0, 0, .15, 1.07);
   }
 
   mute(yes) {
@@ -82,6 +83,16 @@ export class Sound {
     src.connect(filter).connect(amp).connect(this.out);
     lfo.start();
     src.start(0, Math.random() * 5);
+    return amp.gain;
+  }
+
+  surf(energy) {
+    if (!this.wash || this.muted || this.paused) return;
+    const level = .133 * Math.sqrt(energy);
+    if (Math.abs((this.lastWash || 0) - level) < .003 && level) return;
+    if (this.lastWash === level) return;
+    this.wash.setTargetAtTime(level, this.ctx.currentTime, level > (this.lastWash || 0) ? .12 : .57);
+    this.lastWash = level;
   }
 
   // A quiet, distant two-part gull call, scheduled only while the sea is audible.
@@ -183,8 +194,8 @@ export class Sound {
       case 'undo': note(587, 392, .148, .042); break;
       case 'crab': tap(660); tap(625, .059); break;
       case 'wave':
-        sand(340, 540, 2.73, .311, 0, .62);
-        sand(1350, 2600, 2.38, .116, .32, .53);
+        sand(310, 540, 3.1, .247, 0, 1.12);
+        sand(1350, 2600, 2.65, .092, .32, .86);
         break;
     }
   }

@@ -1,7 +1,7 @@
 // Only the central square needs the flow solver. Concentric rows around it
 // continue the same coast, with a shared vertex at each simulation boundary node.
 import {coastalDetails} from './nature.js'
-import {wavePhase} from './hydro.js'
+import {wavePhase,profile,incidentSlope,incidentLip} from './hydro.js'
 
 const {sin,cos,abs,min,max,sqrt}=Math
 const mix=(a,b,t)=>a+(b-a)*t
@@ -121,7 +121,7 @@ export class Coast {
       const f=(.91+.09*smooth(.06,.43,h))*(1+.016*sin(x*47.96+z*89.18+sin(x*15.3)*4))
       const t=smooth(-.13,-2.85,h)
       a[j+6]=f*mix(sand[0],.27,t);a[j+7]=f*mix(sand[1],.73,t);a[j+8]=f*mix(sand[2],.76,t)
-      a[j+9]=3;b[j+4]=1;b[j+9]=4
+      a[j+9]=3;b[j+4]=0;b[j+9]=4
     }
     this.built=end
     this.land.rev++
@@ -131,17 +131,23 @@ export class Coast {
     const [s,c,s2,c2]=ocean.swell
     for(let i=ring;i<count;i++){
       const j=10*i,k=4*i
-      let y=ocean.level+s*phase[k]+c*phase[k+1]+s2*phase[k+2]+c2*phase[k+3]
-      const h=a[j+1]
+      const h=a[j+1],shoal=min(1,max(0,-h/.85)),amp=ocean.amplitude*shoal
+      const u=s*phase[k]+c*phase[k+1],v=c*phase[k]-s*phase[k+1]
+      const cross=s2*phase[k+2]+c2*phase[k+3]
+      let y=amp*(profile(u)+.20*cross)
+      const slope=amp*incidentSlope(u,v)
+      let nx=-.99*slope,nz=-.14*slope,lip=shoal*incidentLip(u,v,ocean.amplitude)
       // Carry disturbances across the join, returning to the incident swell
       // over the first few rows rather than hard-coding a flat plane.
-      let foam=0
+      let foam=lip*.4
       if(i<ring*6){
         const edge=(i%ring)*10,weight=1-(i/ring|0)/6
         if(b[edge+6]>.002)y=mix(y,b[edge+1],weight*weight)
-        foam=b[edge+7]*weight
+        nx=mix(nx,b[edge+3],weight);nz=mix(nz,b[edge+5],weight)
+        foam=mix(foam,b[edge+7],weight);lip=mix(lip,b[edge+8],weight)
       }
-      b[j+1]=y;b[j+6]=max(0,y-h);b[j+7]=foam
+      b[j+1]=y;b[j+3]=nx;b[j+5]=nz
+      b[j+6]=max(0,y-h);b[j+7]=foam;b[j+8]=lip
     }
   }
 }
