@@ -12,6 +12,7 @@ const paths={
   close:'M6 6L18 18M6 18L18 6',down:'M6 9L12 15L18 9',
   check:'M4 12L10 18L20 6',rotate:'M3 10A9 9 0 1 1 5 18 M3 4V10H9',
   help:'M9 9C9 5 15 5 15 9C15 11 12 11 12 14M12 17v.3M2.5 12A9.5 9.5 0 1 0 21.5 12 9.5 9.5 0 1 0 2.5 12',
+  storm:'M6 14H5A4 4 0 0 1 5 6A6 6 0 0 1 16.3 7A3.6 3.6 0 1 1 18.5 14H18M10 12L7 18M15 13L11.5 21M19 17L17.5 20',
   wave:'M2 15C7 14 6 4 14 4Q21 4 21 11C19 8 14 8 14 12Q14 16 21 15M2 19Q5 21 8 19T14 19T21 19',
   sound:'M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q24 12 19 18'
 }
@@ -22,7 +23,7 @@ export function glyph(name){
   return '<svg aria-hidden="true" class="ui" viewBox="0 0 24 24" '+(name==='wave'?'style="color:#087d9a"':name==='day'?'style="color:#cd7618"':'')+'><path d="'+paths[name]+'"/>'+(name==='day'?'<circle cx="12" cy="12" r="4.5" fill="#ffba30"/>':'')+'</svg>'
 }
 export const names={dig:'Dig',raise:'Raise',smooth:'Smooth',wall:'Wall',tower:'Tower',arch:'Gate',decor:'Decor',boat:'Boat',erase:'Erase',bridge:'Bridge',chest:'Chest',torch:'Torch',shell:'Shell',star:'Starfish',crab:'Crab'}
-export const hints={dig:'Drag to dig. Tap Dig again for brush size.',raise:'Drag to raise sand. Tap Raise again for brush size.',smooth:'Drag across uneven sand to smooth it.',wall:'Drag between two points to build a wall.',tower:'Tap the sand to place a tower.',arch:'Tap to place a gate. Tap Gate again to rotate.',decor:'Tap to place an umbrella.',boat:'Tap the water to launch a boat.',erase:'Tap an object to remove it.',bridge:'Drag from one bank to the other.',chest:'Tap to place a treasure chest.',torch:'Tap to place a torch.',crab:'Tap to add a crab.',star:'Tap to add a starfish.',shell:'Tap to add a shell.'}
+export const hints={dig:'Drag to dig. Tap Dig again for brush size.',raise:'Drag to build a ridge or reinforce a tower. Tap again for brush size.',smooth:'Drag across uneven sand to smooth it.',wall:'Drag between two points to build a wall.',tower:'Place a tower on firm sand. Waves can undermine its base.',arch:'Tap to place a gate. Tap Gate again to rotate.',decor:'Tap to place an umbrella.',boat:'Tap the water to launch a boat.',erase:'Tap an object to remove it.',bridge:'Drag from one bank to the other.',chest:'Tap to place a treasure chest.',torch:'Tap to place a torch.',crab:'Tap to add a crab.',star:'Tap to add a starfish.',shell:'Tap to add a shell.'}
 export const brushTools=['dig','raise','smooth']
 export const extras=['decor','bridge','torch','chest','crab','star','shell']
 export const dock=['dig','raise','smooth','wall','tower','arch','decor','boat','erase']
@@ -31,7 +32,7 @@ const button=(id,label,g=id)=>'<button id="'+id+'" aria-label="'+label+'">'+glyp
 export const tile=id=>'<button data-tool="'+id+'" class="tool '+(id==='decor'?'hasMenu':'')+'" aria-label="'+names[id]+'">'+icon(id)+'<span>'+names[id]+'</span></button>'
 export function setupUI(){
   $('#controls').innerHTML=button('wave','Send a large wave')+button('day','Switch to night')+sep+button('pause','Pause waves')+button('settings','Settings')
-  $('#history').innerHTML=button('undo','Undo')+button('redo','Redo')
+  $('#history').innerHTML=button('undo','Undo')+button('redo','Redo')+sep+'<button id="storm" aria-label="Storm test">'+glyph('storm')+'<span>Storm</span></button>'
   $('#camera').innerHTML=button('pan','Move camera')+button('fit','Reset view')+sep+button('plus','Zoom in')+button('minus','Zoom out')
   $('#tools').innerHTML=dock.map((id,i)=>(i===3||i===6?sep:'')+tile(id)).join('')
   $('#tools [data-tool=decor]').setAttribute('aria-label','Decorations')

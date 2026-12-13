@@ -193,6 +193,11 @@ export class Sound {
       case 'click': note(594, 428, .073, .04); break;
       case 'undo': note(587, 392, .148, .042); break;
       case 'crab': tap(660); tap(625, .059); break;
+      case 'collapse':
+        sand(490, 155, 1.46, .36, 0, .26);
+        sand(1640, 390, 1.23, .24, .29, .21);
+        for(let i=0;i<5;i++)sand(230+i*34, 104, .35, .26-i*.026, .42+i*.112, .032);
+        break;
       case 'wave':
         sand(310, 540, 3.1, .247, 0, 1.12);
         sand(1350, 2600, 2.65, .092, .32, .86);

@@ -113,8 +113,9 @@ export class Ocean {
     }
   }
 
-  surge() {
+  surge(strength=1) {
     if(this.time-this._surge<1.25-1e-6)return false
+    this.strength=min(1.65,max(.5,strength))
     this._surge=this.time
     return true
   }
@@ -138,8 +139,8 @@ export class Ocean {
       for(let i=left;i<right;i++){
         const a=j*N+i,r=(i-c)*dx-center
         const mask=depth[a]>.05&&barrier[a]<-1?ease(clamp01((-h[a]-.21)/1.1)):0
-        const lobe=r*(r<0?1.19:.68)
-        const eta=mask*envelope*(1.19*exp(-lobe*lobe)-.17*exp(-.56*(r+1.7)**2)-.24*exp(-.29*(r-3.28)**2))
+        const lobe=r*(r<0?1.19:.68/(1+2*(this.strength-1)))
+        const eta=mask*envelope*(1.19*this.strength*exp(-lobe*lobe)-.17*exp(-.56*(r+1.7)**2)-.24*exp(-.29*(r-3.28)**2))
         p[a]=max(-.2*depth[a],eta)
         depth[a]+=p[a]
         qx[a-1]+=q*.5*(p[a-1]+p[a])

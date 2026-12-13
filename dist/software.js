@@ -273,6 +273,8 @@ function water(r,mesh,p){
     const fa=v[a+7]+.9*v[a+8],fb=v[b+7]+.9*v[b+8]-fa,fc=v[c+7]+.9*v[c+8]-fa;
     const sa=o[a+3],sb=o[b+3]-sa,sc=o[c+3]-sa;
     const wa=v[a+4],wb=v[b+4]-wa,wc=v[c+4]-wa;
+    const ma=v[a+9]-4,mb=v[b+9]-v[a+9],mc=v[c+9]-v[a+9];
+    const suspended=ma!==0||mb!==0||mc!==0;
     const startB=(left-ax)*u,startC=(left-ax)*w;
     const surfB=B-A,surfC=C-A;
     for(let y=top;y<=bottom;y++) {
@@ -306,6 +308,15 @@ function water(r,mesh,p){
         let R=(c&255)*pal[index]+pal[index+3]+shimmer*.77;
         let G=((c>>8)&255)*pal[index+1]+pal[index+4]+shimmer;
         let B=((c>>16)&255)*pal[index+2]+pal[index+5]+shimmer;
+        // Suspended sand scatters light below the wave face and foam.
+        if(suspended){
+          const s=max(0,min(1,ma+mb*eb+mc*ec));
+          const cloud=s*(1.45-.45*s)*(.61+.0013*n);
+          const light=.74+.26*pal[index+7];
+          R+=((48+183*day)*light-R)*cloud;
+          G+=((63+127*day)*light-G)*cloud;
+          B+=((73+38*day)*light-B)*cloud;
+        }
         const face=sa+sb*eb+sc*ec;
         R+=.35*face;G+=face;B+=.89*face;
         if(h<.26||fa>.03||fb>.03||fc>.03){

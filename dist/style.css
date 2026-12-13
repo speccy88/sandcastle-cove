@@ -141,3 +141,30 @@ button:not(:disabled,.selected):hover{background-color:#edc88066}
 @media(max-width:599px){#implement svg{width:54px;height:54px}}
 @media(prefers-reduced-motion:reduce){#implement svg{animation:none}}
 @keyframes scoop{from{transform:rotate(-13deg) translateY(-4px)}to{transform:rotate(9deg) translateY(1px)}}
+
+#history #storm{color:#126f87;gap:6px}
+#storm span{display:none}
+#storm.running{background:#b4e9e4}
+#history .sep{height:24px;margin:0 1px}
+#conditions{position:absolute;left:var(--left);top:calc(var(--top) + 62px);border-radius:19px;font-size:.88rem;min-height:38px;gap:7px;padding:6px 13px;color:#15586a;max-width:90vw}
+#conditions .ui{height:19px;width:19px}
+#conditions strong{color:#973e19}
+#conditions:not([hidden])~#toast{top:calc(var(--top) + 112px)}
+.stormSummary{display:flex;align-items:center;gap:13px;padding:11px 15px;border-radius:18px;background:#f3dfb3aa}
+.stormSummary svg{width:55px;height:55px;flex:none}
+.stormSummary b,.stormSummary small{display:block}
+.stormSummary small{margin-top:3px;line-height:1.36;color:#79522a;font-size:.895rem}
+.stormButtons{display:grid;gap:11px;margin:19px 0 0}
+.stormButtons button{display:flex;gap:8px;width:100%}
+.stormButtons .subtle{min-height:36px;color:#14657b}
+@media(min-width:1110px) and (min-height:581px){
+  #history #storm{width:auto;padding:0 12px}
+  #storm span{display:inline}
+}
+@media(max-width:690px),(max-height:480px){
+  #conditions{min-height:33px;top:calc(var(--top) + 52px);font-size:.82rem;padding:4px 11px}
+  #conditions:not([hidden])~#toast{top:calc(var(--top) + 94px)}
+}
+@media(max-width:354px){
+  #history button,#camera button{width:32px}
+}

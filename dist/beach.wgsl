@@ -149,6 +149,13 @@ fn grain(p:vec2f)->f32 {
   let ripples=.060*w.x+.048*w.y+.069*(tide.b-.5);
   let lattice=min(a.r,b.r)*.136+(a.r+b.r)*.037;
   c+=vec3f(.80,1.,1.)*(ripples+lattice);
+  // The moving sand concentration rides on the fractional water material.
+  // Reuse the two ripple scales for eddies beneath the reflecting surface.
+  let s=clamp(i.mat-4.,0.,1.);
+  let eddy=smoothstep(.33,.67,.48*tide.g+.32*a.b+.20*b.g);
+  let cloud=s*(1.45-.45*s)*(.58+.39*eddy);
+  let ochre=mix(vec3f(.955,.764,.447),vec3f(.61,.57,.37),smoothstep(.25,2.6,depth));
+  c=mix(c,ochre,cloud);
   let lines=smoothstep(.70,.955,chop.g)*smoothstep(.55,.91,a.b*.45+b.g*.55);
   // Transmitted light brightens the steep, shoreward face. The back
   // reflects deeper water, making the passing ridge legible from above.
@@ -171,7 +178,7 @@ fn grain(p:vec2f)->f32 {
   c=c*(.66+.34*light)+vec3f(glitter);
   c=mix(c,vec3f(.94,1.,.966)*(.76+.24*light),foam);
   c=mix(c,c*vec3f(.16,.30,.47)+vec3f(.021,.016,.060)+vec3f(.38,.58,.69)*glitter+i.glow*.59,g.eye.w);
-  let alpha=clamp(.20+.55*smoothstep(.06,2.8,depth)+.15*min(depth,1.)+.59*foam+.30*abs(face)+.18*lip+glitter,.15,.98);
+  let alpha=clamp(.20+.55*smoothstep(.06,2.8,depth)+.15*min(depth,1.)+.59*foam+.30*abs(face)+.18*lip+glitter+.38*cloud,.15,.98);
   let cover=smoothstep(.002,.021,depth);
   return vec4f(mix(wetSand,c,cover),mix(.245*damp,alpha,cover));
 }

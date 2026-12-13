@@ -16,13 +16,17 @@ function local(m,x,y,z,yaw,scale=1,slope=0,gx=0,gz=0){
   const c=cos(yaw)*scale, s=sin(yaw)*scale;
   let p=([i,j,k,weight])=>[x+i*c+k*s,y+scale*(j+i*slope),z+k*c-i*s,weight];
   if(gx||gz){
-    // Rotate the whole boat from vertical to the water normal as a rigid body.
+    // Rotate the entire object to align its local vertical with a normal.
     const ny=1/hypot(gx,1,gz),nx=-gx*ny,nz=-gz*ny;
     p=([i,j,k,weight])=>{
       const a=i*c+k*s,b=k*c-i*s,d=nx*a+nz*b,t=j*scale-d/(1+ny);
       return [x+a+nx*t,y+ny*j*scale-d,z+b+nz*t,weight];
     };
   }
+  return transformed(m,p);
+}
+
+function transformed(m,p){
   return {
     tri(a,b,d,col,flutter=0){m.tri(p(a),p(b),p(d),col,flutter)},
     quad(a,b,d,e,col,flutter=0){m.quad(p(a),p(b),p(d),p(e),col,flutter)}
@@ -96,38 +100,178 @@ function flag(m,base,length,height){
   }
 }
 
-function tower(m){
-  lathe(m,0,0,24,[
-    [-.26,1.065],[.1,1.04,'#d89b55'],[.34,.98,'#e5af62'],
-    [1.93,.775,sand],[2.06,.84,'#e3a75c'],[2.24,.833,'#f5c97e'],
-    [2.28,.794,light],[2.28,.542,light],[2.17,.51,'#cc8d48']
-  ],'#edb96b');
-  // A ring of six sand merlons with rounded shoulders.
-  for(let k=0;k<6;k++){
-    const a=k*TAU/6;
-    const rim=(y,r,R,h)=>[
-      polar(R,y,a-h),polar(R,y,a),polar(R,y,a+h),
-      polar(r,y,a+h),polar(r,y,a),polar(r,y,a-h)
-    ];
-    const lo=rim(2.24,.52,.826,.297),mid=rim(2.573,.54,.8,.263),hi=rim(2.62,.57,.76,.224);
-    band(m,lo,mid,'#f3c375');band(m,mid,hi,light);
-    m.quad(hi[0],hi[1],hi[4],hi[5],cream);m.quad(hi[1],hi[2],hi[3],hi[4],cream);
+const towerRings=[
+  [-.26,1.065],[.1,1.04,'#d89b55'],[.34,.98,'#e5af62'],
+  [1.93,.775,sand],[2.06,.84,'#e3a75c'],[2.24,.833,'#f5c97e'],
+  [2.28,.794,light],[2.28,.542,light],[2.17,.51,'#cc8d48']
+];
+
+function towerMerlon(m,a){
+  const rim=(y,r,R,h)=>[
+    polar(R,y,a-h),polar(R,y,a),polar(R,y,a+h),
+    polar(r,y,a+h),polar(r,y,a),polar(r,y,a-h)
+  ];
+  const lo=rim(2.24,.52,.826,.297),mid=rim(2.573,.54,.8,.263),hi=rim(2.62,.57,.76,.224);
+  band(m,lo,mid,'#f3c375');band(m,mid,hi,light);
+  m.quad(hi[0],hi[1],hi[4],hi[5],cream);m.quad(hi[1],hi[2],hi[3],hi[4],cream);
+}
+
+function towerWindow(m,a){
+  const face=(x,y,d)=>add(polar(1.03-.129*y+d,y,a),[x*cos(a),0,-x*sin(a)]);
+  const arch=(r,d)=>[
+    face(r,1.02,d),face(r,1.42,d),face(.7*r,1.42+.7*r,d),
+    face(0,1.42+r,d),face(-.7*r,1.42+.7*r,d),face(-r,1.42,d),face(-r,1.02,d)
+  ];
+  const edge=arch(.117,.023),inside=arch(.086,.006);
+  band(m,edge,inside,'#be813d');
+  cap(m,inside,'#7a4928');
+  m.quad(face(-.126,.98,.018),face(.126,.98,.018),face(.117,1.025,.045),face(-.117,1.025,.045),light);
+}
+
+// Narrow the foot on the washed-out side, leaving a damp, scalloped ledge.
+function scouredFoot(m,damage,dir,broken=false){
+  let prev;
+  const wet=damage>.55?'#ab7040':'#ca8e4f';
+  for(const [y,r,loss,col] of [[-.26,1.065,.19],[.09,1.04,.31,wet],
+    [.32,.985,.23,wet],[.49,.962,.083,'#da9953'],[.62,.944,0,'#e5af62']]){
+    const ring=around(24,a=>{
+      const k=.53+.34*cos(a-dir)+.13*sin(7*a+.8);
+      return polar(r-loss*damage*k,y+.23*loss*damage*sin(5*a),a);
+    });
+    if(prev)band(m,prev,ring,col);
+    prev=ring;
   }
-  // Narrow, recessed arch impressions on the sloping sides.
-  for(let k=0;k<4;k++){
-    const a=k*PI/2+PI/4;
-    const face=(x,y,d)=>add(polar(1.03-.129*y+d,y,a),[x*cos(a),0,-x*sin(a)]);
-    const arch=(r,d)=>[
-      face(r,1.02,d),face(r,1.42,d),face(.7*r,1.42+.7*r,d),
-      face(0,1.42+r,d),face(-.7*r,1.42+.7*r,d),face(-r,1.42,d),face(-r,1.02,d)
-    ];
-    const edge=arch(.117,.023),inside=arch(.086,.006);
-    band(m,edge,inside,'#be813d');
-    cap(m,inside,'#7a4928');
-    m.quad(face(-.126,.98,.018),face(.126,.98,.018),face(.117,1.025,.045),face(-.117,1.025,.045),light);
+  if(broken)cap(m,prev,'#ce9147');
+}
+
+function cracks(m,d){
+  if(d<.2)return;
+  for(let i=0;i<4;i++){
+    let last;
+    const reach=(d-.2)*(i%2?1.15:1.55);
+    for(let j=0;j<=6;j++){
+      const y=.61+reach*j/6, a=i*PI/2+.098*sin(2.55*j+i)+.035*j;
+      const w=(.047-.006*j)*d, r=1.033-.129*y;
+      const stroke=[polar(r,y,a-w),polar(r,y,a+w),polar(r+.005,y,a+w*1.7)];
+      if(last){
+        m.quad(last[0],last[1],stroke[1],stroke[0],'#92572f');
+        m.quad(last[1],last[2],stroke[2],stroke[1],light);
+      }
+      last=stroke;
+    }
   }
+}
+
+function tower(m,damage=0,dir=0){
+  if(!damage)lathe(m,0,0,24,towerRings,'#edb96b');
+  else{
+    scouredFoot(m,damage,dir);
+    lathe(m,0,0,24,[[.62,.944],...towerRings.slice(3)],'#edb96b');
+    cracks(m,damage);
+  }
+  for(let k=0;k<6;k++)towerMerlon(m,k*TAU/6);
+  for(let k=0;k<4;k++)towerWindow(m,k*PI/2+PI/4);
   lathe(m,0,0,10,[[2.16,.18],[2.28,.12,'#db9e52']],light);
   flag(m,2.18,1.12,1.78);
+}
+
+// A broken sector has the same curved outer surface as the intact tower.
+// Close the cut faces so tumbling pieces expose a darker interior.
+function sector(m,a,n,profile){
+  let prev;
+  for(const [y,r,col] of profile){
+    const ring=[];
+    for(let j=0;j<=n;j++)ring.push(polar(r,y,a+(j-n*.5)*TAU/24));
+    const core=[0,y,0];
+    if(prev){
+      for(let j=0;j<n;j++)m.quad(prev[j],prev[j+1],ring[j+1],ring[j],col);
+      if(y!==prev[n+1][1])for(const j of [0,n])m.quad(prev[j],prev[n+1],core,ring[j],'#d6954f');
+    }else cap(m,[core,...ring],'#bd8249');
+    ring.push(core);
+    prev=ring;
+  }
+  cap(m,prev.reverse(),sand);
+}
+
+const middle=[[.62,.944],[1.81,.79,sand]];
+const crown=[[1.81,.79],...towerRings.slice(3)];
+const crumble=t=>{t=min(1,max(0,t));return t*t*(3-2*t)};
+
+export function collapsingTower(m,fall,age,heightAt){
+  if(age<0||age>=1.55)return;
+  const {x,y,z,yaw=0,scale=1,dx,dz,seed=0}=fall;
+  const dir=atan2(dx,dz)-yaw;
+  const rand=k=>{
+    const v=sin(13.534*k+seed*31.26)*43758;
+    return v-Math.floor(v);
+  };
+  const ground=(u,v)=>heightAt?(heightAt(x+u*scale,z+v*scale)-y)/scale:0;
+  // All sectors initially rotate around the failed foundation. Each keeps
+  // its tangential velocity when it shears free, then falls under gravity.
+  function piece(k,a,r,h,release,flagpole=false){
+    const t=min(age,release),dt=age-t,theta=.16+1.78*t*t;
+    const s=sin(theta),c=cos(theta),u=r*sin(a+yaw),v=r*cos(a+yaw);
+    const along=dx*u+dz*v,shift=h*s+along*(c-1);
+    const Y=h*c-along*s-.91*t*t;
+    const vx=dx*3.56*t*(Y+.91*t*t)+u*(.55+rand(k));
+    const vz=dz*3.56*t*(Y+.91*t*t)+v*(.55+rand(k));
+    const vy=-1.82*t-3.56*t*(along+shift);
+    const px=u+dx*shift,pz=v+dz*shift;
+    // Estimate first contact on the sloping bank, then settle in place.
+    let hit=.49;
+    for(let i=0;i<3;i++){
+      const floor=ground(px+vx*hit,pz+vz*hit)+(flagpole?.075:.19);
+      hit=max(.04,(vy+Math.sqrt(vy*vy+19.6*max(0,Y-floor)))/9.8);
+    }
+    const air=min(dt,hit),rest=dt-air;
+    const X=px+vx*air,Z=pz+vz*air;
+    const decay=crumble((age-1.07-.12*rand(k))/.36);
+    if(decay>=1)return null;
+    const settle=crumble(rest/.25);
+    const size=1-decay,flatten=flagpole?1:1-.46*settle;
+    const level=Y+vy*air-4.9*air*air-.3*decay;
+    const pitch=theta+(flagpole?1.51-theta:1.52*hit+rand(k)*.25)*air/hit;
+    const twist=yaw+air*(rand(k+3)-.5)*1.35;
+    const C=cos(pitch),S=sin(pitch),A=cos(twist),B=sin(twist);
+    const cx=r*sin(a),cz=r*cos(a);
+    return transformed(m,([i,j,k,w])=>{
+      const U=(i-cx)*A+(k-cz)*B,V=(k-cz)*A-(i-cx)*B;
+      const D=dx*U+dz*V,L=(j-h)*S+D*(C-1);
+      return [x+scale*(X+size*(U+dx*L)),y+scale*(level+size*flatten*((j-h)*C-D*S)),
+        z+scale*(Z+size*(V+dz*L)),w&&w*size*(1-.91*settle)];
+    });
+  }
+  if(age<.24){
+    const angle=Math.tan(.16+1.78*age*age);
+    tower(local(m,x,y-scale*.91*age*age,z,yaw,scale,0,-dx*angle,-dz*angle),1,dir);
+  }else{
+    if(age<.61){
+      const d=crumble((age-.24)/.37);
+      scouredFoot(local(m,x,y-scale*(.055+.69*d),z,yaw,scale,0,-.27*dx,-.27*dz),1,dir,true);
+    }
+    for(let i=0;i<4;i++){
+      const a=i*PI/2+PI/4,b=piece(i,a,.58,1.21,.24+.064*rand(i));
+      if(b){sector(b,a,6,middle);towerWindow(b,a);}
+    }
+    for(let i=0;i<6;i++){
+      const a=i*TAU/6,b=piece(i+4,a,.59,2.14,.31+.082*rand(i+4));
+      if(b){sector(b,a,4,crown);towerMerlon(b,a);}
+    }
+    const pole=piece(11,0,0,2.18,.38,true);
+    if(pole)flag(pole,2.18,1.12,1.78);
+  }
+  // Fine grains and wet clods scatter first at the toe, then on impact.
+  for(let i=0;i<66;i++){
+    const impact=i>=24, t=age-(impact?.63:.035)-.33*rand(i+32);
+    if(t<=0||t>.54)continue;
+    const a=2.4*i+seed,spread=(impact?.42:.78)+t*(1.23+2.47*rand(i+12));
+    const drift=impact?1.5*rand(i+5):.17;
+    const u=dx*drift+sin(a)*spread,v=dz*drift+cos(a)*spread;
+    const H=(impact?.34:.46)+t*(.62+1.74*rand(i))-5.9*t*t;
+    const r=scale*(i%4?.043:.118)*(1-crumble((t-.28)/.26));
+    if(H<ground(u,v))continue;
+    bead(m,x+scale*u,y+scale*H,z+scale*v,r,r*.82,r,i%2?'#ffeabc':'#c48d46',3);
+  }
 }
 
 function merlon(m,x,y,w,d,h){
@@ -389,7 +533,9 @@ function shell(m){
   for(const s of [-1,1]) m.tri(hinge,[.154*s,.023,-.261],[s*.118,.066,-.103],'#ffb189');
 }
 
-const build={tower, arch, decor:umbrella, boat, torch, chest, crab, star, shell};
-export function model(m,kind,x,y,z,yaw=0,scale=1,time=0,gx=0,gz=0){
-  build[kind]?.(local(m,x,y,z,yaw,scale,0,gx,gz),time);
+const build={arch, decor:umbrella, boat, torch, chest, crab, star, shell};
+export function model(m,kind,x,y,z,yaw=0,scale=1,time=0,gx=0,gz=0,damage=0){
+  if(kind==='tower'){
+    tower(local(m,x,y,z,yaw,scale,0,-gx,-gz),damage,atan2(gx,gz)-yaw);
+  }else build[kind]?.(local(m,x,y,z,yaw,scale,0,gx,gz),time);
 }

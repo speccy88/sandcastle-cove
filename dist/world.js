@@ -1,7 +1,8 @@
 import {Coast,sandColors} from './coast.js'
 import { Ocean } from './hydro.js'
 import { nature,fish } from './nature.js'
-import { model,wall,bridge } from './models.js'
+import { SandBed } from './sediment.js'
+import { model,wall,bridge,collapsingTower } from './models.js'
 const {sin,cos,hypot,abs,min,max,PI,sqrt,floor}=Math
 export const N=193, DX=.25, EXT=24
 export const clamp=(v,a,b)=>min(b,max(a,v))
@@ -157,6 +158,9 @@ export class World{
     this.scene=[grid(3),new Mesh(210000),new Mesh(24000),new Mesh(7500),grid(4),new Mesh()]
     this.h=new Float32Array(N*N)
     this.ocean=new Ocean(this.h,N,DX)
+    this.bed=new SandBed(this.ocean)
+    this.erosion=true
+    this.terrainInterval=.375
     this.shade=new Float32Array(N*N)
     this.waterline=new Float32Array(N*N)
     this.lastHull=new WeakMap()
@@ -173,7 +177,7 @@ export class World{
     this.coast=null;this.scene.length=6
     this.config={...config}
     const {layout,seed,starter}=config
-    this.objects=[];this.time=0;this.particles=[]
+    this.objects=[];this.time=0;this.particles=[];this.falls=[];this.bed.reset()
     for(let n=0;n<N*N;n++)this.h[n]=elevation(layout,n%N/4-24,(n/N|0)/4-24,seed)
     this.base=this.h.slice()
     const add=(kind,x,z,yaw=0,scale=1)=>this.objects.push({kind,x,z,yaw,scale})
@@ -222,21 +226,35 @@ export class World{
     }
     this.rebuild(true);this.ocean.reset();this.dynamic()
   }
-  snapshot(){return {config:{...this.config},h:this.h.slice(),objects:this.objects.map(o=>({...o}))}}
+  // Saves persist the beach at rest. Sediment still in the water and
+  // falling debris are returned to the bed when taking the snapshot.
+  rested(){
+    const h=this.h.slice(),sand=this.bed.sand
+    for(let i=0;i<h.length;i++)h[i]=min(3.72,h[i]+sand[i])
+    for(const f of this.falls)this.deposit(f,1-f.landed,h)
+    return h
+  }
+  snapshot(){return {config:{...this.config},h:this.rested(),objects:this.objects.map(o=>({...o}))}}
   restore(s){
     if(s.config.seed!==this.config.seed||s.config.layout!==this.config.layout)this.generate(s.config)
     if(s.config.sand!==this.config.sand)this.coast=null
     this.config={...s.config};this.objects=s.objects.map(o=>({...o}));this.h.set(s.h)
-    this.particles=[];this.rebuild(true);this.ocean.reset();this.dynamic()
+    this.particles=[];this.falls=[];this.bed.reset()
+    this.rebuild(true);this.ocean.reset();this.dynamic()
   }
   rebuild(full=false){
     const {h,shade,ocean,scene,objects}=this
     const m=scene[2];m.clear()
+    this.bed.reanchor=false
     ocean.barrier.fill(-10);shade.fill(0)
     for(const o of objects){
       const {kind,x,z,x2,z2,yaw=0,scale=1}=o,y=this.height(x,z)
       if(kind==='boat'||kind==='crab')continue
-      if(kind==='wall'||kind==='bridge'){
+      this.bed.mark(o)
+      if(kind==='tower'){
+        o.drawnDamage=o.damage||0
+        model(m,kind,x,max(y,o.base)-o.drawnDamage*.12,z,yaw,scale,0,o.leanX,o.leanZ,o.drawnDamage)
+      }else if(kind==='wall'||kind==='bridge'){
         const f=kind==='wall'?wall:bridge
         f(m,x,y,z,x2,this.height(x2,z2),z2)
       }else model(m,kind,x,y,z,yaw,scale)
@@ -262,6 +280,7 @@ export class World{
     }
   }
   ground(){
+    this.bed.render=false
     const {h,scene,shade}=this,m=scene[0],v=m.data
     const sand=sandColors[this.config.sand]||sandColors[0]
     for(let i=0;i<h.length;i++){
@@ -275,7 +294,46 @@ export class World{
     }
     m.rev++
   }
-  step(dt,waves){
+  // Redistribute the structure's sand into a low, irregular talus
+  // and a smaller fan in the direction of collapse.
+  deposit(f,amount,h=this.h){
+    if(amount<=0)return
+    const {x,z,dx,dz,scale:r}=f
+    cells(x,z,x,z,3.1*r,(i,a,b)=>{
+      if(abs(a)>23.4||abs(b)>23.4)return
+      const u=(a-x)/r,v=(b-z)/r
+      const along=u*dx+v*dz,across=u*dz-v*dx
+      const body=max(0,1-((along-.25)**2*.39+across*across*.57))
+      const fan=max(0,1-((along-1.52)**2*.55+across*across*1.04))
+      const rise=amount*r*(.69*body*body+.38*fan*fan)*(1+.12*sin(6*u+3*v)*cos(6*v))
+      if(rise>0)h[i]=min(3.72,h[i]+rise)
+    })
+  }
+  collapse(o){
+    const {x,z,yaw=0,scale=1}=o,n=hypot(o.leanX,o.leanZ)
+    const dx=n?o.leanX/n:1,dz=n?o.leanZ/n:0
+    this.falls.push({x,z,y:max(o.base,this.height(x,z))-.12,yaw,scale,dx,dz,
+      seed:idAt(x,z),start:this.time,landed:0})
+    this.objects.splice(this.objects.indexOf(o),1)
+    this.rebuild()
+    this.onEvent?.('collapse',o)
+  }
+  breach(o,t){
+    const u=o.x2-o.x,v=o.z2-o.z,len=hypot(u,v)||1
+    const lo=max(0,t-.73/len),hi=min(1,t+.73/len)
+    const rem=(a,b)=>{
+      if((b-a)*len<.52)return
+      this.objects.push({kind:'wall',x:o.x+u*a,z:o.z+v*a,x2:o.x+u*b,z2:o.z+v*b,placed:o.placed})
+    }
+    this.objects.splice(this.objects.indexOf(o),1)
+    rem(0,lo);rem(hi,1)
+    const x=o.x+u*t,z=o.z+v*t
+    this.deposit({x,z,dx:-v/len,dz:u/len,scale:.63},.87)
+    this.spray(x,z,'#ecc17e')
+    this.rebuild()
+    this.onEvent?.('breach',o)
+  }
+  step(dt,waves,edit=false){
     for(const o of this.objects)if(o.kind==='boat'){
       let prev=this.lastHull.get(o)
       if(!prev){prev={};this.lastHull.set(o,prev)}
@@ -283,6 +341,16 @@ export class World{
       prev.yaw=o.yaw;prev.gx=o.slopeX||0;prev.gz=o.slopeZ||0
     }
     this.time+=dt;this.ocean.step(dt,waves)
+    if(this.erosion&&!edit)this.bed.update(this,dt)
+    for(let j=this.falls.length-1;j>=0;j--){
+      const f=this.falls[j],age=this.time-f.start,p=smooth(.48,1.41,age)
+      if(p>f.landed){
+        this.deposit(f,p-f.landed)
+        if(floor(f.landed*5)!==floor(p*5))this.bed.render=true
+        f.landed=p
+      }
+      if(age>=1.55){this.falls.splice(j,1);this.rebuild(true)}
+    }
     this.breakers()
     for(const o of this.objects){
       if(o.kind!=='boat')continue
@@ -358,6 +426,10 @@ export class World{
     if(this.particles.length>120)this.particles.splice(0,this.particles.length-120)
   }
   dynamic(alpha=1){
+    if(this.bed.render){
+      if(this.bed.reanchor)this.rebuild()
+      else this.ground()
+    }
     const {scene,ocean:o,h,time:t}=this,wm=scene[4],v=wm.data
     // A signed layer gives the waterline a continuous sub-cell position.
     // Filter only the last few centimetres, leaving the solver untouched.
@@ -387,6 +459,7 @@ export class World{
         v[j+3]=(l-r)*2;v[j+5]=(a-b)*2
       }else v[j+3]=v[j+5]=0
       v[j+6]=film;v[j+7]=o.foam[i];v[j+8]=o.crest[i]
+      v[j+9]=4+this.bed.turbidity[i]
     }
     wm.rev++
     const m=scene[3];m.clear()
@@ -410,6 +483,7 @@ export class World{
       const dt=t-p.t,r=(p.size||.055)*(1-dt*2),x=p.x+dt*p.dx,z=p.z+dt*p.dz,y=p.y+dt*(p.dy-(p.size?6.5:10)*dt)
       m.tri([x-r,y,z],[x+r,y,z+r],[x,y+r*2,z-r],p.col)
     }
+    for(const f of this.falls)collapsingTower(m,f,t-f.start,this.height)
     this.hullStart=m.count
     this.hulls(alpha)
   }

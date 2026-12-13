@@ -7,6 +7,8 @@ const {min,max,sin,cos,hypot,abs,PI}=Math
 const camera=new Camera(),sound=new Sound(),key='sandcastle-cove-v1'
 let canvas=$('#view'),world,renderer,webgpu=false
 const prev=[],next=[]
+let practice=null,storm=null,lastBuild=null,saveTime=0
+const strengths=[1,1.07,1.16,1.26]
 let tool='dig',tilt=0,brush=1,paused=false,muted=false,night=false,waves=1,stars=new Set(),shells=0
 let active=null,hover=null,multi=null,keys=new Set(),fingers=new Map()
 let dirty=true,lastEdit=0,lastDraw=0,sim=0,clock=0,noticeTimer,autosave,switched=false,canSave=true
@@ -18,7 +20,8 @@ function notify(msg,ms=2300){
 }
 function heads(){
   $('#score').innerHTML=icon('star')+stars.size+'<i class="sep"></i>'+icon('shell')+shells
-  $('#map').innerHTML=glyph('island')+world.config.layout+glyph('down')
+  $('#map').innerHTML=glyph('island')+(practice?'Practice':world.config.layout)+glyph('down')
+  weatherStatus()
   $('#undo').disabled=!prev.length;$('#redo').disabled=!next.length
   $('#day').innerHTML=glyph(night?'night':'day');$('#day').setAttribute('aria-label',night?'Switch to day':'Switch to night')
   $('#pause').innerHTML=glyph(paused?'play':'pause');$('#pause').setAttribute('aria-label',paused?'Resume waves':'Pause waves')
@@ -33,12 +36,14 @@ function award(name){
 }
 function save(now=false){
   clearTimeout(autosave)
+  if(practice||storm)return
   if(!now){autosave=setTimeout(()=>save(true),550);return}
+  saveTime=world.time
   try{
-    const bytes=new Uint8Array(world.h.buffer)
+    const bytes=new Uint8Array(world.rested().buffer)
     let b=''
     for(let i=0;i<bytes.length;i+=16384)b+=String.fromCharCode(...bytes.subarray(i,i+16384))
-    localStorage.setItem(key,JSON.stringify({h:btoa(b),config:world.config,objects:world.objects,waves,stars:Array.from(stars),shells,night,muted}))
+    localStorage.setItem(key,JSON.stringify({h:btoa(b),config:world.config,objects:world.objects,erosion:world.erosion,waves,stars:Array.from(stars),shells,night,muted}))
     canSave=true
   }catch{if(canSave)notify('Browser storage is unavailable. This beach will stay open for this session.');canSave=false}
 }
@@ -48,22 +53,23 @@ function read(){
     if(!data)return
     const h=new Float32Array(Uint8Array.from(atob(data.h),s=>s.charCodeAt(0)).buffer)
     if(h.length!==world.h.length||!h.every(Number.isFinite))return
-    world.restore({...data,h})
+    world.restore({...data,h});world.erosion=data.erosion!==false
     waves=data.waves;stars=new Set(data.stars);shells=data.shells;night=data.night;muted=data.muted;sound.mute(muted)
   }catch{world=new World()}
 }
 const snapshot=()=>({...world.snapshot(),waves,shells,stars:[...stars]})
 function commit(s){
   prev.push(s);if(prev.length>30)prev.shift()
-  next.length=0;heads();save()
+  next.length=0;lastBuild=snapshot();heads();save()
 }
 function history(redo=false){
+  if(storm){showStorm();return}
   const a=redo?next:prev,b=redo?prev:next
   if(!a.length||active)return
   const s=a.pop();b.push(snapshot())
   if(s.config.seed!==world.config.seed||s.config.layout!==world.config.layout)camera.reset()
   world.restore(s);waves=s.waves;shells=s.shells;stars=new Set(s.stars);sound.play('undo')
-  hover=null;$('#toast').hidden=true;heads();save()
+  hover=null;$('#toast').hidden=true;lastBuild=snapshot();heads();save()
 }
 function togglePause(value=!paused){
   paused=value;sound.pause(paused);heads()
@@ -75,9 +81,127 @@ function toggleDay(){
 }
 function wave(){
   if(paused)togglePause(false)
+  if(storm){showStorm();return}
   if(!world.ocean.surge())return
+  if(world.erosion){commit(snapshot());lastBuild=null}
   sound.play('wave')
   notify('A large wave is approaching.',3000)
+}
+function weatherStatus(){
+  const el=$('#conditions')
+  el.hidden=!storm&&!practice
+  $('#storm').classList.toggle('running',!!storm)
+  if(el.hidden)return
+  const status=storm?'Wave '+Math.max(1,storm.sent)+' of 4 · '+standing()+' / '+storm.towers.size+' standing':'Practice · Storm test'
+  if(status!==el.dataset.label){
+    el.dataset.label=status
+    el.innerHTML=glyph('storm')+status
+  }
+}
+function standing(){
+  // Cancelled gestures restore shallow copies, retaining each original footing.
+  return world.objects.reduce((n,o)=>n+Number(o.kind==='tower'&&storm.towers.has(o.foot)),0)
+}
+function feedback(type,o){
+  if(type==='warning'){
+    notify('A tower is leaning. Use Raise to pack sand around its base.',3100)
+    return
+  }
+  if(!storm&&lastBuild){
+    prev.push(lastBuild);if(prev.length>30)prev.shift()
+    lastBuild=null;next.length=0
+  }
+  sound.play('collapse')
+  notify(type==='collapse'?'A tower lost its footing and collapsed.':'Water broke through a section of wall.',2800)
+  heads();save()
+}
+function restoreBeach(s){
+  world.restore(s);waves=s.waves;stars=new Set(s.stars);shells=s.shells
+  lastBuild=snapshot();sim=0;saveTime=world.time;hover=null;dirty=true
+}
+function sceneState(){
+  const {x,z,pitch,yaw,zoom}=camera
+  return {beach:snapshot(),past:prev.slice(),future:next.slice(),erosion:world.erosion,paused,camera:{x,z,pitch,yaw,zoom}}
+}
+function returnTo(s){
+  restoreBeach(s.beach);world.erosion=s.erosion
+  prev.splice(0,prev.length,...s.past);next.splice(0,next.length,...s.future)
+  paused=s.paused;sound.pause(paused);Object.assign(camera,s.camera);camera.update()
+  heads();select('dig',false);save()
+}
+function practiceBeach(){
+  $('#modal').close()
+  if(!practice){save(true);practice=sceneState()}
+  prev.length=next.length=0;stars.clear();shells=0
+  world.generate({layout:'Beach',seed:7241,starter:false,sand:0})
+  world.objects.push({kind:'tower',x:4.25,z:0,scale:1,yaw:0,placed:true},
+    {kind:'decor',x:-.6,z:-2.2,scale:1,yaw:-.4},
+    {kind:'boat',x:10,z:-3,scale:1,yaw:-.72},
+    {kind:'crab',x:2.5,z:3.5,scale:1,yaw:.2})
+  world.rebuild(true);world.ocean.reset()
+  world.erosion=true;waves=0;paused=false;sound.pause(false)
+  camera.reset();camera.x=4.6;camera.zoom=1.25;camera.update()
+  sim=0;lastBuild=snapshot();heads();select('raise',false)
+  notify('Build a ridge between the tower and the sea, then tap Storm.',4000)
+}
+function leavePractice(){
+  $('#modal').close()
+  const saved=practice;practice=null;returnTo(saved)
+  notify('Your beach has been restored.')
+}
+function beginStorm(){
+  $('#modal').close()
+  save(true)
+  const towers=new Set(world.objects.filter(o=>o.kind==='tower').map(o=>o.foot))
+  storm={start:sceneState(),towers,sent:0,next:world.time}
+  if(practice&&waves===0){
+    world.bed.time=0
+    world.bed.force.fill(0)
+  }
+  paused=false;sound.pause(false);world.erosion=true
+  $('#toast').hidden=true;heads()
+}
+function finishStorm(restore){
+  $('#modal').close()
+  const {start}=storm;storm=null
+  if(restore){returnTo(start);notify('Restored the beach from before the storm.');return}
+  world.erosion=start.erosion
+  if(!world.erosion){world.bed.settle();world.ground()}
+  prev.splice(0,prev.length,...start.past)
+  commit(start.beach)
+}
+function stormStep(){
+  if(!storm)return
+  if(storm.sent<strengths.length&&world.time+1e-7>=storm.next&&world.ocean.surge(strengths[storm.sent])){
+    storm.sent++;storm.next=world.time+(storm.sent===strengths.length?9:5)
+    sound.play('wave');weatherStatus()
+  }
+}
+function showStorm(){
+  const n=storm?storm.towers.size:world.objects.filter(o=>o.kind==='tower').length
+  const closed=storm&&storm.sent===strengths.length&&world.time>=storm.next
+  const count=storm?standing():n
+  const top=storm?(n===1?(count?'The tower is still standing':'The tower fell'):count+' of '+n+' towers standing'):n+' tower'+(n===1?'':'s')+' on this beach'
+  const hint=storm?(closed?'The fourth wave has passed.':'Wave '+Math.max(1,storm.sent)+' of 4. The test is paused.'):'Four waves increase in strength over 24 seconds.'
+  const summary='<div class="stormSummary">'+icon('tower')+'<span><b>'+top+'</b><small>'+hint+'</small></span></div>'
+  if(storm){
+    storm.results=closed
+    const result=closed?(count===n?'Check for cracks and use Raise to repair any damage before the next storm.':'Washed-out foundations can tip a tower. Try a wider ridge or a second line of defense.'):'Use Raise to reinforce a leaning tower or repair a low spot in your ridge.'
+    popup(closed?'Storm results':'Storm test',summary+'<p>'+result+'</p><div class="stormButtons"><button id="continueStorm" class="primary">'+(closed?'Keep changes':'Resume test')+'</button><button id="restoreStorm" class="secondary">Restore before storm</button></div>')
+    $('#continueStorm').onclick=()=>{
+      if(closed)finishStorm(false)
+      else{if(paused)togglePause(false);$('#modal').close()}
+    }
+    $('#restoreStorm').onclick=()=>finishStorm(true)
+    if(closed)$('#close').onclick=()=>finishStorm(false)
+    return
+  }
+  const build=n?'Protect the foundations with a wide ridge of sand. Watch for cracks and patch weak spots with Raise.':'Place a tower near the water or try the practice beach.'
+  const desc=(world.erosion?'':'The test turns on erosion temporarily. ')+(practice?'Practice is separate from your saved beach.':'You can restore your build after the test. Practice leaves your saved beach unchanged.')
+  popup('Storm test',summary+'<p>'+build+'</p><div class="stormButtons">'+(n?'<button class="primary" id="startStorm">'+glyph('storm')+' Start storm</button>':'')+'<button id="practiceBeach" class="secondary">'+(practice?'Reset practice':'Practice beach')+'</button>'+(practice?'<button id="leave" class="subtle">Return to my beach</button>':'')+'</div><p class="meta">'+desc+'</p>')
+  if(n)$('#startStorm').onclick=beginStorm
+  $('#practiceBeach').onclick=practiceBeach
+  if(practice)$('#leave').onclick=leavePractice
 }
 function select(id,hint=true){
   const again=id===tool
@@ -118,6 +242,7 @@ function showGoals(){
   popup('Beach goals','<div class="rows">'+goals.map(([id,name,hint])=>'<div>'+icon(id)+'<span><b>'+name+'</b><small>'+hint+'</small></span>'+(stars.has(id)?'<span class="end check">'+glyph('check')+'</span>':'')+'</div>').join('')+'</div><p class="meta">Each completed goal earns one starfish. You can use all the tools from the start.</p>')
 }
 function showMaps(){
+  if(practice||storm){showStorm();return}
   chooseBeach(world.config,waves,(cfg,v)=>{
     const backup=snapshot()
     waves=v;world.generate(cfg);stars.clear();shells=0;camera.reset();camera.update()
@@ -129,16 +254,28 @@ function showMaps(){
   })
 }
 function settings(){
-  popup('Sandcastle Cove','<div class="rows"><label>'+glyph('sound')+' Sound <input id="sound" type="checkbox" class="end" '+(muted?'':'checked')+'></label><label>'+glyph('night')+' Night <input id="night" type="checkbox" class="end" '+(night?'checked':'')+'></label>'+waveSelect(waves)+'<button id="large">'+glyph('wave')+' Send a large wave</button><button id="new">'+glyph('island')+' New beach</button><button id="how">'+glyph('help')+' How to play</button></div><p class="meta">'+(webgpu?'WebGPU':'Software rendering')+' · Seed '+world.config.seed+'<br>'+(canSave?'This beach saves automatically in this browser.':'Storage unavailable. Progress lasts for this session.')+'</p>')
+  popup('Sandcastle Cove','<div class="rows"><label>'+glyph('sound')+' Sound <input id="sound" type="checkbox" class="end" '+(muted?'':'checked')+'></label><label>'+glyph('night')+' Night <input id="night" type="checkbox" class="end" '+(night?'checked':'')+'></label>'+waveSelect(waves)+'<label>Sand erosion<input id="erosion" type="checkbox" class="end" '+(world.erosion?'checked':'')+(storm?' disabled':'')+'></label><button id="stormMenu">'+glyph('storm')+' Storm test</button><button id="large">'+glyph('wave')+' Send a large wave</button><button id="new">'+glyph('island')+' New beach</button><button id="how">'+glyph('help')+' How to play</button></div><p class="meta">'+(webgpu?'WebGPU':'Software rendering')+' · Seed '+world.config.seed+'<br>'+(practice?'Practice leaves your saved beach unchanged.':canSave?'This beach saves automatically in this browser.':'Storage unavailable. Progress lasts for this session.')+'</p>')
+  $('#stormMenu').onclick=showStorm
+  $('#erosion').onchange=e=>{
+    world.erosion=e.target.checked
+    if(!world.erosion){
+      world.bed.settle()
+      world.ground()
+    }
+    save()
+  }
   $('#sound').onchange=()=>{muted=!$('#sound').checked;sound.mute(muted);sound.start();save()}
   $('#night').onchange=toggleDay
   $('#waves').onchange=e=>{waves=+e.target.value;save()}
   $('#large').onclick=()=>{$('#modal').close();wave()}
-  $('#new').onclick=showMaps
+  if(practice&&!storm){
+    $('#new').innerHTML=glyph('island')+' Return to my beach'
+    $('#new').onclick=leavePractice
+  }else $('#new').onclick=showMaps
   $('#how').onclick=help
 }
 function help(){
-  popup('How to play','<p><b>Shape the beach.</b> Drag Dig from the water into the sand to fill a channel. Use Raise to build up the bank and Smooth to level it. Select a tool twice to change its size.</p><p><b>Build a castle.</b> Tap to place towers. Drag to connect them with walls. Tap Gate again to rotate it. Select Decor for bridges, torches, and other objects.</p><p><b>Try the waves.</b> Launch a boat on water, then tap the wave button to send a crest toward shore. The current pushes the boat forward and pulls it back as the water recedes. Walls and towers hold water back. Water flows through gates.</p><p><b>Explore.</b> Tap a shell or starfish to collect it. The counter shows your goals. Tap the beach name to generate another layout.</p><p><b>Move the camera.</b> Pinch, twist or drag with two fingers. With a mouse, scroll to zoom, right-drag to rotate and middle-drag to pan. Use Q and E to rotate and R to turn an object before placing it.</p><button class="primary" id="back">Back to settings</button>')
+  popup('How to play','<p><b>Shape the beach.</b> Drag Dig from the water into the sand to fill a channel. Use Raise to build up the bank and Smooth to level it. Select a tool twice to change its size.</p><p><b>Build a castle.</b> Tap to place towers. Drag to connect them with walls. Tap Gate again to rotate it. Select Decor for bridges, torches, and other objects.</p><p><b>Try the waves.</b> Launch a boat on water, then tap the wave button to send a crest toward shore. The current pushes the boat forward and pulls it back as the water recedes. Water flows through gates and can wear gaps in walls.</p><p><b>Protect your towers.</b> Waves carry sand away from exposed foundations. Raise a wide ridge, divert water with a trench or pack sand around a leaning tower. Tap the storm cloud to test your defenses. Pause to build, or turn off Sand erosion in Settings.</p><p><b>Explore.</b> Tap a shell or starfish to collect it. The counter shows your goals. Tap the beach name to generate another layout.</p><p><b>Move the camera.</b> Pinch, twist or drag with two fingers. With a mouse, scroll to zoom, right-drag to rotate and middle-drag to pan. Use Q and E to rotate and R to turn an object before placing it.</p><button class="primary" id="back">Back to settings</button>')
   $('#back').onclick=settings
 }
 function zoom(f,px=innerWidth/2,py=innerHeight*.468){
@@ -150,7 +287,7 @@ function zoom(f,px=innerWidth/2,py=innerHeight*.468){
 }
 function ui(){
   setupUI();heads();select('dig',false)
-  const on={score:showGoals,map:showMaps,undo:()=>history(),redo:()=>history(true),settings,day:toggleDay,wave,pause:()=>togglePause(),pan:()=>select(tool==='pan'?'dig':'pan'),fit:()=>{camera.reset();camera.update();dirty=true},plus:()=>zoom(1.22),minus:()=>zoom(1/1.22)}
+  const on={storm:showStorm,conditions:showStorm,score:showGoals,map:showMaps,undo:()=>history(),redo:()=>history(true),settings,day:toggleDay,wave,pause:()=>togglePause(),pan:()=>select(tool==='pan'?'dig':'pan'),fit:()=>{camera.reset();camera.update();dirty=true},plus:()=>zoom(1.22),minus:()=>zoom(1/1.22)}
   for(const [id,action] of Object.entries(on))$('#'+id).onclick=()=>{$('#flyout').hidden=true;action()}
   document.querySelectorAll('#tools button').forEach(b=>b.onclick=()=>{
     const id=b.dataset.tool
@@ -160,7 +297,10 @@ function ui(){
     select(id)
   })
   $('#modal').onclick=e=>{if(e.target===$('#modal'))$('#modal').close()}
-  $('#modal').onclose=()=>{dirty=true;lastDraw=0}
+  $('#modal').onclose=()=>{
+    if(storm?.results)finishStorm(false)
+    dirty=true;lastDraw=0
+  }
   document.addEventListener('pointerdown',()=>sound.start(),true)
   document.addEventListener('click',e=>{if(e.target.closest('button'))click()})
   document.addEventListener('visibilitychange',()=>{sound.pause(document.hidden||paused);clock=0;if(document.hidden)save(true)})
@@ -437,7 +577,12 @@ function frame(now){
   if((!stop||dirty||renderer.quick!==fast&&!webgpu)&&(dirty||now-lastDraw>=(webgpu?13:38))){
     let changed=dirty
     if(!stop){
-      while(sim>=1/24){world.step(1/24,waves);sim-=1/24;changed=true}
+      while(sim>=1/24){
+        stormStep()
+        world.step(1/24,waves,!!active?.edited);sim-=1/24;changed=true
+      }
+      if(storm&&storm.sent===strengths.length&&world.time>=storm.next&&!active&&!world.falls.length)showStorm()
+      if(!practice&&!storm&&!active&&world.erosion&&(world.time-saveTime>=12||world.time<saveTime))save(true)
       if(!stars.has('channel')&&world.time%1<.08){
         for(let i=0;i<world.h.length;i+=2)if(world.base[i]>.38&&world.h[i]<-.12&&world.ocean.depth[i]>.16){award('channel');break}
       }
@@ -462,11 +607,11 @@ async function software(){
   if(canvas.getContext('2d',{alpha:false})===null){
     const other=canvas.cloneNode(false);canvas.replaceWith(other);canvas=other;input()
   }
-  webgpu=false;renderer=new Software(canvas);dirty=true
+  webgpu=false;renderer=new Software(canvas);world.terrainInterval=.75;dirty=true
 }
 async function init(){
   const gpu=OceanGPU.init(canvas).catch(e=>{console.warn('WebGPU initialization',e.message);return null})
-  world=new World();read()
+  world=new World();read();world.onEvent=feedback;lastBuild=snapshot()
   renderer=await gpu
   if(renderer){
     webgpu=true
