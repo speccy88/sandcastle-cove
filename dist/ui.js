@@ -23,7 +23,7 @@ export function glyph(name){
   return '<svg aria-hidden="true" class="ui" viewBox="0 0 24 24" '+(name==='wave'?'style="color:#087d9a"':name==='day'?'style="color:#cd7618"':'')+'><path d="'+paths[name]+'"/>'+(name==='day'?'<circle cx="12" cy="12" r="4.5" fill="#ffba30"/>':'')+'</svg>'
 }
 export const names={dig:'Dig',raise:'Raise',smooth:'Smooth',wall:'Wall',tower:'Tower',arch:'Gate',decor:'Decor',boat:'Boat',erase:'Erase',bridge:'Bridge',chest:'Chest',torch:'Torch',shell:'Shell',star:'Starfish',crab:'Crab'}
-export const hints={dig:'Drag to dig. Tap Dig again for brush size.',raise:'Drag to build a ridge or reinforce a tower. Tap again for brush size.',smooth:'Drag across uneven sand to smooth it.',wall:'Drag between two points to build a wall.',tower:'Place a tower on firm sand. Waves can undermine its base.',arch:'Tap to place a gate. Tap Gate again to rotate.',decor:'Tap to place an umbrella.',boat:'Tap the water to launch a boat.',erase:'Tap an object to remove it.',bridge:'Drag from one bank to the other.',chest:'Tap to place a treasure chest.',torch:'Tap to place a torch.',crab:'Tap to add a crab.',star:'Tap to add a starfish.',shell:'Tap to add a shell.'}
+export const hints={dig:'Drag to dig. Tap Dig again for brush size.',raise:'Hold to pour sand. Drag to pack a ridge.',smooth:'Drag across uneven sand to smooth it.',wall:'Drag between two points to build a wall.',tower:'Place a tower on firm sand. Waves can undermine its base.',arch:'Tap to place a gate. Tap Gate again to rotate.',decor:'Tap to place an umbrella.',boat:'Tap the water to launch a boat.',erase:'Tap an object to remove it.',bridge:'Drag from one bank to the other.',chest:'Tap to place a treasure chest.',torch:'Tap to place a torch.',crab:'Tap to add a crab.',star:'Tap to add a starfish.',shell:'Tap to add a shell.'}
 export const brushTools=['dig','raise','smooth']
 export const extras=['decor','bridge','torch','chest','crab','star','shell']
 export const dock=['dig','raise','smooth','wall','tower','arch','decor','boat','erase']
@@ -67,7 +67,7 @@ export const goals=[
 const select=(id,items,val)=>'<select id="'+id+'" class="end">'+items.map((name,i)=>'<option value="'+i+'" '+(i===val?'selected':'')+'>'+name+'</option>').join('')+'</select>'
 export const waveSelect=v=>'<label>Waves '+select('waves',['Calm','Regular','Rough'],v)+'</label>'
 export function popup(title,html){
-  $('#flyout').hidden=true;$('#tip').hidden=true;$('#toast').hidden=true
+  $('#flyout').hidden=true;$('#tip').hidden=true;
   $('#dialogContent').innerHTML=button('close','Close')+'<h2>'+title+'</h2>'+html
   if(!$('#modal').open)$('#modal').showModal()
   $('#close').onclick=()=>$('#modal').close()

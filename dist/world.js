@@ -2,7 +2,7 @@ import {Coast,sandColors} from './coast.js'
 import { Ocean } from './hydro.js'
 import { nature,fish } from './nature.js'
 import { SandBed } from './sediment.js'
-import { model,wall,bridge,collapsingTower } from './models.js'
+import { model,wall,bridge,collapsingTower,fractures } from './models.js'
 const {sin,cos,hypot,abs,min,max,PI,sqrt,floor}=Math
 export const N=193, DX=.25, EXT=24
 export const clamp=(v,a,b)=>min(b,max(a,v))
@@ -160,7 +160,7 @@ export class World{
     this.ocean=new Ocean(this.h,N,DX)
     this.bed=new SandBed(this.ocean)
     this.erosion=true
-    this.terrainInterval=.375
+    this.terrainInterval=.125
     this.shade=new Float32Array(N*N)
     this.waterline=new Float32Array(N*N)
     this.lastHull=new WeakMap()
@@ -229,18 +229,20 @@ export class World{
   // Saves persist the beach at rest. Sediment still in the water and
   // falling debris are returned to the bed when taking the snapshot.
   rested(){
-    const h=this.h.slice(),sand=this.bed.sand
-    for(let i=0;i<h.length;i++)h[i]=min(3.72,h[i]+sand[i])
-    for(const f of this.falls)this.deposit(f,1-f.landed,h)
+    const h=this.h.slice()
+    this.bed.grains.compact(h)
+    for(const f of this.falls)for(const piece of f.debris)this.deposit(piece,1,h)
     return h
   }
   snapshot(){return {config:{...this.config},h:this.rested(),objects:this.objects.map(o=>({...o}))}}
-  restore(s){
+  restore(s,keepWave=false){
     if(s.config.seed!==this.config.seed||s.config.layout!==this.config.layout)this.generate(s.config)
     if(s.config.sand!==this.config.sand)this.coast=null
     this.config={...s.config};this.objects=s.objects.map(o=>({...o}));this.h.set(s.h)
     this.particles=[];this.falls=[];this.bed.reset()
-    this.rebuild(true);this.ocean.reset();this.dynamic()
+    this.rebuild(true)
+    if(!keepWave)this.ocean.reset()
+    this.dynamic()
   }
   rebuild(full=false){
     const {h,shade,ocean,scene,objects}=this
@@ -294,26 +296,41 @@ export class World{
     }
     m.rev++
   }
-  // Redistribute the structure's sand into a low, irregular talus
-  // and a smaller fan in the direction of collapse.
-  deposit(f,amount,h=this.h){
-    if(amount<=0)return
-    const {x,z,dx,dz,scale:r}=f
-    cells(x,z,x,z,3.1*r,(i,a,b)=>{
-      if(abs(a)>23.4||abs(b)>23.4)return
-      const u=(a-x)/r,v=(b-z)/r
-      const along=u*dx+v*dz,across=u*dz-v*dx
-      const body=max(0,1-((along-.25)**2*.39+across*across*.57))
-      const fan=max(0,1-((along-1.52)**2*.55+across*across*1.04))
-      const rise=amount*r*(.69*body*body+.38*fan*fan)*(1+.12*sin(6*u+3*v)*cos(6*v))
-      if(rise>0)h[i]=min(3.72,h[i]+rise)
-    })
+  // Release a conserved number of grains as the compacted chunks disintegrate.
+  // Replay the same emission sites into a copy when saving in mid-collapse.
+  deposit(f,fraction,h=this.h){
+    const {x,z,dx,dz,scale:r}=f,g=this.bed.grains
+    const end=Math.round(f.total*fraction)
+    for(let j=f.released;j<end;j++){
+      const angle=2.399963*j+f.seed,rad=sqrt((j*.75487766)%1)*r
+      const radius=.029+.021*((j*.618034+f.seed*.123)%1)
+      const u=cos(angle)*rad,v=sin(angle)*rad
+      const a=clamp(x+u,-23.54,23.54),b=clamp(z+v,-23.54,23.54)
+      if(h===this.h&&g.n>=8350&&f.span){f.released=j;return}
+      if(h!==this.h||g.n>=8350){
+        g.pack(h,a,b,g.massScale*radius**3)
+      }else{
+        const y=max(this.height(a,b)+.05,f.y)+r*g.random()*.36
+        g.spawn(a,y,b,u*1.35+dx*.36,g.random()*.88-.18,v*1.35+dz*.36,radius,this.ocean.wet[idAt(a,b)])
+      }
+    }
+    if(h===this.h)f.released=end
   }
   collapse(o){
     const {x,z,yaw=0,scale=1}=o,n=hypot(o.leanX,o.leanZ)
     const dx=n?o.leanX/n:1,dz=n?o.leanZ/n:0
-    this.falls.push({x,z,y:max(o.base,this.height(x,z))-.12,yaw,scale,dx,dz,
-      seed:idAt(x,z),start:this.time,landed:0})
+    const f={x,z,y:max(o.base,this.height(x,z))-.12,yaw,scale,dx,dz,seed:idAt(x,z),start:this.time}
+    f.parts=fractures(f,this.height)
+    f.debris=f.parts.slice(0,10).map((p,i)=>({
+      x:x+(p.px+p.vx*p.hit)*scale,z:z+(p.pz+p.vz*p.hit)*scale,
+      y:f.y+(p.Y+p.vy*p.hit-4.9*p.hit*p.hit)*scale,dx:p.vx,dz:p.vz,
+      scale:(i<4?.58:.42)*scale,impact:p.impact,span:p.span,
+      seed:f.seed+i*53,total:Math.round((i<4?665:315)*scale**3),released:0
+    }))
+    f.debris.push({x,z,y:f.y+.16,dx,dz,scale,impact:.24,span:.37,seed:f.seed+919,
+      total:Math.round(1350*scale**3),released:0})
+    f.duration=max(...f.parts.map(p=>p.impact+p.span))
+    this.falls.push(f)
     this.objects.splice(this.objects.indexOf(o),1)
     this.rebuild()
     this.onEvent?.('collapse',o)
@@ -328,8 +345,7 @@ export class World{
     this.objects.splice(this.objects.indexOf(o),1)
     rem(0,lo);rem(hi,1)
     const x=o.x+u*t,z=o.z+v*t
-    this.deposit({x,z,dx:-v/len,dz:u/len,scale:.63},.87)
-    this.spray(x,z,'#ecc17e')
+    this.deposit({x,z,y:this.height(x,z),dx:-v/len,dz:u/len,scale:.63,seed:idAt(x,z),total:1060,released:0},1)
     this.rebuild()
     this.onEvent?.('breach',o)
   }
@@ -341,15 +357,16 @@ export class World{
       prev.yaw=o.yaw;prev.gx=o.slopeX||0;prev.gz=o.slopeZ||0
     }
     this.time+=dt;this.ocean.step(dt,waves)
-    if(this.erosion&&!edit)this.bed.update(this,dt)
+    if(this.erosion||this.bed.grains.n)this.bed.update(this,dt,edit)
     for(let j=this.falls.length-1;j>=0;j--){
-      const f=this.falls[j],age=this.time-f.start,p=smooth(.48,1.41,age)
-      if(p>f.landed){
-        this.deposit(f,p-f.landed)
-        if(floor(f.landed*5)!==floor(p*5))this.bed.render=true
-        f.landed=p
+      const f=this.falls[j],age=this.time-f.start
+      for(const chunk of f.debris){
+        if(age<chunk.impact||chunk.released===chunk.total)continue
+        this.deposit(chunk,smooth(0,chunk.span,age-chunk.impact))
       }
-      if(age>=1.55){this.falls.splice(j,1);this.rebuild(true)}
+      if(age>=f.duration&&f.debris.every(o=>o.released===o.total)){
+        this.falls.splice(j,1);this.rebuild(true)
+      }
     }
     this.breakers()
     for(const o of this.objects){
@@ -488,6 +505,7 @@ export class World{
     this.hulls(alpha)
   }
   hulls(alpha){
+    this.bed.grains.render(this.scene,alpha,sandColors[this.config.sand]||sandColors[0])
     // Keep the hulls on the interpolated water between physics steps.
     const m=this.scene[3]
     m.count=this.hullStart
@@ -501,7 +519,21 @@ export class World{
     }
     if(m.count>this.hullStart)m.rev++
   }
-  sculpt(tool,x,z,r,power){
+  // Holding Raise pours entirely loose material. The pile and its angle
+  // of repose are the result of contacts, friction and sliding.
+  pour(x,z,r,dt){
+    const g=this.bed.grains
+    const width=r*.262,amount=Math.round(2480*r*dt)
+    const top=this.surface(x,z)+1.06
+    for(let n=0;n<amount&&g.n<8050;n++){
+      const t=g.random()*2*PI,d=width*sqrt(g.random())
+      const a=x+d*cos(t),b=z+d*sin(t)
+      if(abs(a)>23.52||abs(b)>23.52||this.height(a,b)>3.48)continue
+      const y=max(top-.16*g.random(),this.height(a,b)+.2)
+      g.spawn(a,y,b,.37*(g.random()-.5),-1.6-g.random(),.37*(g.random()-.5),.024+.022*g.random())
+    }
+  }
+  sculpt(tool,x,z,r,power,loose=true){
     const {h,ocean}=this
     const source=tool==='smooth'?h.slice():h
     cells(x,z,x,z,r,(i,a,b)=>{
@@ -516,6 +548,24 @@ export class World{
       }else{
         const prev=h[i]
         h[i]=clamp(h[i]+(tool==='raise'?1:-1)*w,-3.45,3.72)
+        // A brush stroke packs the base immediately and throws the loose
+        // upper layer. A shovel scoops most of its cut away, spilling the rest.
+        const g=this.bed.grains,raise=tool==='raise'
+        if(this.erosion&&w>.01)this.bed.disturb(i)
+        if(loose&&abs(a)<23.48&&abs(b)<23.48&&ocean.barrier[i]<=prev){
+          let load=raise?min(.092,(h[i]-prev)*.36):min(.058,(prev-h[i])*.17)
+          const top=raise?h[i]:prev,ax=(a-x)/r,az=(b-z)/r
+          while(load>.004&&g.n<7700){
+            const radius=.025+.024*g.random()
+            if(g.massScale*radius**3>load)break
+            const q=raise?.58:2.2
+            const mass=g.spawn(a+.22*(g.random()-.5),top+.09+g.random()*(raise?.47:.17),
+              b+.22*(g.random()-.5),q*ax+.54*(g.random()-.5),raise?-.62*g.random():1.2+g.random()*1.4,
+              q*az+.54*(g.random()-.5),radius,ocean.wet[i])
+            if(raise)h[i]-=mass
+            load-=mass
+          }
+        }
         // Lift submerged sand out of the water without creating a spire of fluid.
         if(ocean.depth[i]>.001&&h[i]>prev)ocean.depth[i]=max(0,ocean.depth[i]-(h[i]-prev)*.84)
       }

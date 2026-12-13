@@ -246,6 +246,51 @@ function finishSolids(r,p){
     }
   }
 }
+// Rasterize loose grains into the live depth buffer, never the cached beach.
+// Project the sun onto the camera axes once, then shade in disc coordinates.
+function sandGrains(r,scene,p){
+  const W=r.w,H=r.h,pix=r.pixels,depth=r.depth,grain=scene.grains;
+  const ax=p[0]*W*.5,az=p[2]*W*.5,ox=(1+p[3])*W*.5-.5;
+  const bx=-p[4]*H*.5,by=-p[5]*H*.5,bz=-p[6]*H*.5,oy=(1-p[7])*H*.5-.5;
+  const scale=sqrt(ax*ax+az*az),dz=sqrt(p[8]*p[8]+p[9]*p[9]+p[10]*p[10]);
+  const sx=(p[24]*ax+p[26]*az)/scale,sy=(p[24]*bx+p[25]*by+p[26]*bz)/scale;
+  const sz=p[24]*p[28]+p[25]*p[29]+p[26]*p[30],up=by/scale;
+  const lx=p[24]/p[25],lz=p[26]/p[25],night=p[31];
+  const red=255*(1-.70*night),green=255*(1-.66*night),blue=255*(1-.48*night);
+  for(let i=0;i<scene.grainCount*8;i+=8){
+    const x=grain[i],y=grain[i+1],z=grain[i+2],radius=grain[i+3];
+    const cx=ax*x+az*z+ox,cy=bx*x+by*y+bz*z+oy;
+    const size=max(.68,radius*scale+.12),pad=(size+.5)*1.17;
+    if(cx<-pad||cy<-pad||cx>W+pad||cy>H+pad)continue;
+    const seed=radius*813+grain[i+5]*2.31,stretch=.86+.28*(seed-floor(seed));
+    const rx=(size+.5)*stretch,ry=(size+.5)/stretch;
+    const left=max(0,ceil(cx-rx)),right=min(W-1,floor(cx+rx));
+    const top=max(0,ceil(cy-ry)),bottom=min(H-1,floor(cy+ry));
+    const center=x*p[8]+y*p[9]+z*p[10]+p[11],extent=radius*dz;
+    const wet=grain[i+7],base=1-.15*wet;
+    const R=grain[i+4]*red*base,G=grain[i+5]*green*base,B=grain[i+6]*blue*base;
+    const sun=1-lightAmount(r.map,x,y,z,lx,lz,.038);
+    const invX=1/(size*stretch),invY=stretch/size,bevel=stretch>1?.69:-.69;
+    for(let j=top;j<=bottom;j++){
+      const v=(j-cy)*invY;
+      for(let k=left,q=j*W+k;k<=right;k++,q++){
+        if(center-extent>=depth[q])continue;
+        const u=(k-cx)*invX,d=u*u+v*v;
+        const front=sqrt(max(0,1-d)),stop=center-extent*front;
+        if(stop>=depth[q])continue;
+        const coverage=min(1,.5+size*(1-max((1+d)*.5,abs(bevel*u+.94*v),1.1*abs(u))));
+        if(coverage<=0)continue;
+        const sky=.5+.5*(v*up+front*p[29]);
+        const light=max(0,u*sx+v*sy+front*sz)*sun;
+        const c=pix[q],other=1-coverage;
+        pix[q]=pack((R*(.65+.176*sky+.267*light)+night*9)*coverage+other*(c&255),
+                    (G*(.522+.271*sky+.263*light)+night*6)*coverage+other*(c>>8&255),
+                    (B*(.42+.316*sky+.253*light)+night*14)*coverage+other*(c>>16&255));
+        if(coverage>=.5)depth[q]=stop;
+      }
+    }
+  }
+}
 // Draw the translucent surface after ships and marine life, before cursors.
 // Lookup tables approximate the absorption of light at each water depth.
 function water(r,mesh,p){
@@ -426,6 +471,7 @@ export class Software {
     }
     if(this.flags.count)solids(this,this.flags,p,3);
     if(scene[3].count)solids(this,scene[3],p,3);
+    if(scene.grains&&scene.grainCount)sandGrains(this,scene,p);
     water(this,scene[4],p);
     if(this.outer)water(this,scene[7],p);
     if(scene[5].count)solids(this,scene[5],p,5);

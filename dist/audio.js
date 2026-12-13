@@ -167,6 +167,7 @@ export class Sound {
         sand(1150, 2700, .26, .245);
         sand(510, 235, .21, .24, .035);
         break;
+      case 'pour': sand(2450, 1650, .46, .112, 0, .065); break;
       case 'raise':
         sand(2120, 660, .39, .2, 0, .055);
         note(162 * pitch, 80, .19, .052, .054);

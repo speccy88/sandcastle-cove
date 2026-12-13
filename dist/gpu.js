@@ -60,8 +60,8 @@ export class OceanGPU{
     this.shadow=d.createTexture({size:[2048,2048],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
     const uniforms=d.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:'uniform'}}]});
     const materials=d.createBindGroupLayout({entries:[
-      {binding:0,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'depth'}},
-      {binding:1,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'comparison'}},
+      {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,texture:{sampleType:'depth'}},
+      {binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,sampler:{type:'comparison'}},
       {binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'float'}},
       {binding:3,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering'}}
     ]});
@@ -85,7 +85,25 @@ export class OceanGPU{
       fragment:{module:m,entryPoint:f,targets:[{format,blend:f==='solid'?undefined:blend}]},
       depthStencil:{format:'depth24plus',depthWriteEnabled:f==='solid',depthCompare:f==='marker'?'always':'less-equal'},
       multisample:{count:4}});
-    [this.solid,this.sea,this.marker,this.depthPass]=await Promise.all([build('solid'),build('sea'),build('marker'),
+    // A single upload feeds the two instanced draws. Loose grains receive
+    // shadows from the cached scene without making it a dynamic shadow map.
+    const grainPass=(contact)=>d.createRenderPipelineAsync({
+      label:contact?'Grain contacts':'Sand grains',layout,
+      vertex:{module:m,entryPoint:contact?'grainFoot':'grainVertex',buffers:[{
+        arrayStride:32,stepMode:'instance',attributes:[
+          {shaderLocation:0,offset:0,format:'float32x4'},
+          {shaderLocation:1,offset:16,format:'float32x4'}
+        ]
+      }]},
+      fragment:{module:m,entryPoint:contact?'grainShade':'grainSurface',targets:[{
+        format,blend:contact?blend:undefined,writeMask:GPUColorWrite.RED|GPUColorWrite.GREEN|GPUColorWrite.BLUE
+      }]},
+      primitive:{topology:'triangle-strip'},
+      depthStencil:{format:'depth24plus',depthWriteEnabled:!contact,depthCompare:'less-equal'},
+      multisample:{count:4,alphaToCoverageEnabled:!contact}
+    });
+    [this.solid,this.sea,this.marker,this.contacts,this.grains,this.depthPass]=await Promise.all([
+      build('solid'),build('sea'),build('marker'),grainPass(true),grainPass(false),
       d.createRenderPipelineAsync({layout:d.createPipelineLayout({bindGroupLayouts:[uniforms]}),vertex:{module:m,entryPoint:'shadow',buffers},
         depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less',depthBias:1,depthBiasSlopeScale:1.18}})]);
   }
@@ -124,8 +142,18 @@ export class OceanGPU{
     }
     const water=this.sync(scene[4],tick);
     const outside=scene[7]&&this.sync(scene[7],tick);
+    const grains=scene.grains&&scene.grainCount;
+    if(grains){
+      const size=grains*32;
+      if(!this.loose||this.loose.size<size){
+        this.loose?.destroy();
+        this.loose=d.createBuffer({size:scene.grains.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+      }
+      d.queue.writeBuffer(this.loose,0,scene.grains.buffer,scene.grains.byteOffset,size);
+    }
     this.frame.set(params);
     this.frame[64]=water.interpolate&&(!outside||outside.interpolate)?alpha:1;
+    this.frame[65]=width*.5*Math.hypot(params[0],params[1],params[2]);
     d.queue.writeBuffer(this.uniform,0,this.frame);
     const enc=d.createCommandEncoder();
     const render=(pass,k)=>{
@@ -151,6 +179,11 @@ export class OceanGPU{
     pass.setPipeline(this.solid);pass.setBindGroup(0,this.group0);pass.setBindGroup(1,this.group1);
     for(let k=0;k<4;k++)render(pass,k);
     if(extended){render(pass,6);render(pass,8)}
+    if(grains){
+      pass.setVertexBuffer(0,this.loose);
+      pass.setPipeline(this.contacts);pass.draw(4,grains);
+      pass.setPipeline(this.grains);pass.draw(4,grains);
+    }
     pass.setPipeline(this.sea);render(pass,4);
     if(extended)render(pass,7);
     if(scene[5].count){pass.setPipeline(this.marker);render(pass,5)}

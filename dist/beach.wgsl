@@ -185,3 +185,93 @@ fn grain(p:vec2f)->f32 {
 @fragment fn marker(i:Surface)->@location(0) vec4f {
   return vec4f(i.c,select(.66,.99,i.mat<5.5));
 }
+
+// Orthographic sand impostors. Each quad is one solver grain, in world
+// units. Sample coverage keeps grains narrower than a pixel from blinking.
+struct Particle {
+  @location(0) center: vec4f, // xyz, radius
+  @location(1) sand: vec4f    // RGB, wetness
+};
+fn corner(k:u32)->vec2f {
+  return vec2f(f32(k&1u),f32(k>>1u))*2.-1.;
+}
+struct GrainContact {
+  @builtin(position) clip: vec4f,
+  @location(0) local: vec2f,
+  @location(1) amount: f32
+};
+@vertex fn grainFoot(v:Particle,@builtin(vertex_index) k:u32)->GrainContact {
+  let sc=lightSpace(vec4f(v.center.xyz,1.));
+  if(max(abs(sc.x),abs(sc.y))>=.9999) {return GrainContact(vec4f(2.,2.,.5,1.),vec2f(0.),0.);}
+  let texel=vec2i((sc.xy*vec2f(.5,-.5)+.5)*vec2f(textureDimensions(shadowMap)));
+  let height=(textureLoad(shadowMap,texel,0)-sc.z)/length(g.lightZ.xyz);
+  let r=v.center.w;
+  // Follow the light ray to the receiver. Contacts soften and disappear
+  // with separation. The normal depth test still hides them behind walls.
+  let gap=max(0.,height-r);
+  let amount=.31*(1.-smoothstep(0.,8.*r,gap))*smoothstep(-r,.2*r,height);
+  if(amount<.001) {return GrainContact(vec4f(2.,2.,.5,1.),vec2f(0.),0.);}
+  let p=v.center.xyz-g.sun.xyz*(height-.56*r);
+  let uv=corner(k);
+  let size=1.56*r+.24*gap;
+  let w=vec4f(p+vec3f(uv.x,0.,uv.y)*size,1.);
+  return GrainContact(vec4f(dot(g.axisX,w),dot(g.axisY,w),dot(g.axisZ,w),1.),uv,amount);
+}
+@fragment fn grainShade(i:GrainContact)->@location(0) vec4f {
+  return vec4f(.14,.066,.028,i.amount*(1.-smoothstep(.06,1.,dot(i.local,i.local))));
+}
+struct LooseGrain {
+  @builtin(position) clip: vec4f,
+  @location(0) local: vec2f,
+  @location(1) @interpolate(flat) sand: vec4f,
+  @location(2) @interpolate(flat) shape: vec3f,
+  @location(3) @interpolate(flat) glow: vec3f,
+  @location(4) @interpolate(flat) axis: vec2f
+};
+@vertex fn grainVertex(v:Particle,@builtin(vertex_index) k:u32)->LooseGrain {
+  let r=v.center.w;
+  let pos=v.center.xyz;
+  let size=max(.68,r*g.motion.y+.12);
+  let q=corner(k)*(1.+.5/size);
+  let stretch=.86+.28*fract(r*813.+v.sand.g*2.31);
+  let axis=normalize(fract(vec2f(r*529.,v.sand.g*13.7))-.5+vec2f(.001,0.));
+  let offsets=vec2f(length(g.axisX.xyz)*stretch,length(g.axisY.xyz)/stretch);
+  let center=project(Vertex(pos,vec3f(0.,1.,0.),v.sand.rgb,0.));
+  let clip=center.clip+vec4f(q*offsets*(size/g.motion.y),0.,0.);
+  let sc=lightSpace(vec4f(pos,1.));
+  let uv=sc.xy*vec2f(.5,-.5)+.5;
+  let visible=textureSampleCompareLevel(shadowMap,cmp,uv,sc.z-.00042);
+  return LooseGrain(clip,q,v.sand,vec3f(size,r*length(g.axisZ.xyz),visible),center.glow,axis);
+}
+struct GrainSample {
+  @location(0) color: vec4f,
+  @builtin(frag_depth) depth: f32
+};
+@fragment fn grainSurface(i:LooseGrain)->GrainSample {
+  let q=i.local;
+  let r2=dot(q,q);
+  // Vary the chipped edges and facet directions by radius and mineral
+  // tint. The pattern stays attached as the grain rolls down a slope.
+  let a=i.axis;
+  let uv=vec2f(dot(q,a),dot(q,vec2f(-a.y,a.x)));
+  let bevel=max(abs(uv.x)*1.12,max(dot(uv,vec2f(.58,1.09)),dot(uv,vec2f(-.44,-1.05))));
+  let edge=max(sqrt(r2),bevel);
+  let coverage=clamp(.5+i.shape.x*(1.-edge),0.,1.);
+  if(coverage<=0.) {discard;}
+  let front=sqrt(max(0.,1.-r2));
+  let detail=smoothstep(1.2,4.8,i.shape.x);
+  let facet=mix(uv,round(uv*1.9)/1.9,.54*detail);
+  let n=a*facet.x+vec2f(-a.y,a.x)*facet.y;
+  let normal=normalize(normalize(g.axisX.xyz)*n.x+normalize(g.axisY.xyz)*n.y+g.eye.xyz*max(front,.01));
+  let hemi=clamp(normal.y*.5+.5,0.,1.);
+  let direct=max(0.,dot(normal,g.sun.xyz))*i.shape.z;
+  let glint=max(0.,dot(normal,normalize(g.sun.xyz+g.eye.xyz)));
+  let wet=i.sand.w;
+  let sky=mix(vec3f(.58,.44,.33),vec3f(.79,.764,.708),hemi);
+  let lighting=sky+direct*vec3f(.317,.315,.302);
+  let grit=(grain(floor(uv*5.+a*72.))-.5)*detail;
+  var c=i.sand.rgb*(mix(lighting,vec3f(.95,.91,.85),.24*detail)+.136*grit)*(1.-.15*wet);
+  c+=pow(glint,16.)*i.shape.z*(.007+.068*wet);
+  let moon=c*vec3f(.30,.34,.52)+vec3f(.035,.025,.055)+i.glow*(i.sand.rgb+.21);
+  return GrainSample(vec4f(mix(c,moon,g.eye.w),coverage),i.clip.z-front*i.shape.y);
+}

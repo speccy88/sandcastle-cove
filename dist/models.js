@@ -197,19 +197,21 @@ const middle=[[.62,.944],[1.81,.79,sand]];
 const crown=[[1.81,.79],...towerRings.slice(3)];
 const crumble=t=>{t=min(1,max(0,t));return t*t*(3-2*t)};
 
-export function collapsingTower(m,fall,age,heightAt){
-  if(age<0||age>=1.55)return;
+// Freeze the terrain at failure to compute each chunk's ballistic path.
+// The mesh and the loose sand solver share impact times and positions.
+export function fractures(fall,heightAt){
   const {x,y,z,yaw=0,scale=1,dx,dz,seed=0}=fall;
-  const dir=atan2(dx,dz)-yaw;
   const rand=k=>{
     const v=sin(13.534*k+seed*31.26)*43758;
     return v-Math.floor(v);
   };
   const ground=(u,v)=>heightAt?(heightAt(x+u*scale,z+v*scale)-y)/scale:0;
-  // All sectors initially rotate around the failed foundation. Each keeps
-  // its tangential velocity when it shears free, then falls under gravity.
-  function piece(k,a,r,h,release,flagpole=false){
-    const t=min(age,release),dt=age-t,theta=.16+1.78*t*t;
+  return Array.from({length:11},(_,k)=>{
+    const pole=k===10,top=k>=4;
+    const a=pole?0:top?(k-4)*TAU/6:k*PI/2+PI/4;
+    const r=pole?0:top?.59:.58,h=pole?2.18:top?2.14:1.21;
+    const t=pole?.38:top?.31+.082*rand(k):.24+.064*rand(k);
+    const theta=.16+1.78*t*t;
     const s=sin(theta),c=cos(theta),u=r*sin(a+yaw),v=r*cos(a+yaw);
     const along=dx*u+dz*v,shift=h*s+along*(c-1);
     const Y=h*c-along*s-.91*t*t;
@@ -217,21 +219,37 @@ export function collapsingTower(m,fall,age,heightAt){
     const vz=dz*3.56*t*(Y+.91*t*t)+v*(.55+rand(k));
     const vy=-1.82*t-3.56*t*(along+shift);
     const px=u+dx*shift,pz=v+dz*shift;
-    // Estimate first contact on the sloping bank, then settle in place.
     let hit=.49;
-    for(let i=0;i<3;i++){
-      const floor=ground(px+vx*hit,pz+vz*hit)+(flagpole?.075:.19);
+    for(let j=0;j<3;j++){
+      const floor=ground(px+vx*hit,pz+vz*hit)+(pole?.075:.19);
       hit=max(.04,(vy+Math.sqrt(vy*vy+19.6*max(0,Y-floor)))/9.8);
     }
-    const air=min(dt,hit),rest=dt-air;
-    const X=px+vx*air,Z=pz+vz*air;
-    const decay=crumble((age-1.07-.12*rand(k))/.36);
+    return {a,r,h,t,hit,px,pz,Y,vx,vy,vz,twist:(rand(k+3)-.5)*1.35,spin:.25*rand(k),
+      impact:t+hit,span:.4+.13*rand(k+9),pole};
+  });
+}
+export function collapsingTower(m,fall,age,heightAt){
+  if(age<0)return;
+  const {x,y,z,yaw=0,scale=1,dx,dz}=fall;
+  const dir=atan2(dx,dz)-yaw;
+  const parts=fall.parts||fractures(fall,heightAt);
+  function piece(k){
+    const {a,r,h,t,hit,px,pz,Y,vx,vy,vz,twist:rate,spin,impact,span,pole:flagpole}=parts[k];
+    const pivot=min(t,age),theta=.16+1.78*pivot*pivot;
+    const dt=max(0,age-t),air=min(dt,hit),rest=dt-air;
+    let X=px+vx*air,Z=pz+vz*air,level=Y+vy*air-4.9*air*air;
+    if(age<t){
+      const u=r*sin(a+yaw),v=r*cos(a+yaw),along=dx*u+dz*v;
+      const shift=h*sin(theta)+along*(cos(theta)-1);
+      X=u+dx*shift;Z=v+dz*shift;level=h*cos(theta)-along*sin(theta)-.91*age*age;
+    }
+    const decay=crumble((age-impact)/span);
     if(decay>=1)return null;
     const settle=crumble(rest/.25);
     const size=1-decay,flatten=flagpole?1:1-.46*settle;
-    const level=Y+vy*air-4.9*air*air-.3*decay;
-    const pitch=theta+(flagpole?1.51-theta:1.52*hit+rand(k)*.25)*air/hit;
-    const twist=yaw+air*(rand(k+3)-.5)*1.35;
+    level-=.23*decay;
+    const pitch=theta+(flagpole?1.51-theta:1.52*hit+spin)*air/hit;
+    const twist=yaw+air*rate;
     const C=cos(pitch),S=sin(pitch),A=cos(twist),B=sin(twist);
     const cx=r*sin(a),cz=r*cos(a);
     return transformed(m,([i,j,k,w])=>{
@@ -250,27 +268,15 @@ export function collapsingTower(m,fall,age,heightAt){
       scouredFoot(local(m,x,y-scale*(.055+.69*d),z,yaw,scale,0,-.27*dx,-.27*dz),1,dir,true);
     }
     for(let i=0;i<4;i++){
-      const a=i*PI/2+PI/4,b=piece(i,a,.58,1.21,.24+.064*rand(i));
+      const a=i*PI/2+PI/4,b=piece(i);
       if(b){sector(b,a,6,middle);towerWindow(b,a);}
     }
     for(let i=0;i<6;i++){
-      const a=i*TAU/6,b=piece(i+4,a,.59,2.14,.31+.082*rand(i+4));
+      const a=i*TAU/6,b=piece(i+4);
       if(b){sector(b,a,4,crown);towerMerlon(b,a);}
     }
-    const pole=piece(11,0,0,2.18,.38,true);
+    const pole=piece(10);
     if(pole)flag(pole,2.18,1.12,1.78);
-  }
-  // Fine grains and wet clods scatter first at the toe, then on impact.
-  for(let i=0;i<66;i++){
-    const impact=i>=24, t=age-(impact?.63:.035)-.33*rand(i+32);
-    if(t<=0||t>.54)continue;
-    const a=2.4*i+seed,spread=(impact?.42:.78)+t*(1.23+2.47*rand(i+12));
-    const drift=impact?1.5*rand(i+5):.17;
-    const u=dx*drift+sin(a)*spread,v=dz*drift+cos(a)*spread;
-    const H=(impact?.34:.46)+t*(.62+1.74*rand(i))-5.9*t*t;
-    const r=scale*(i%4?.043:.118)*(1-crumble((t-.28)/.26));
-    if(H<ground(u,v))continue;
-    bead(m,x+scale*u,y+scale*H,z+scale*v,r,r*.82,r,i%2?'#ffeabc':'#c48d46',3);
   }
 }
 
